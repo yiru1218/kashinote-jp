@@ -1608,6 +1608,46 @@
   align-items: baseline;
 }
 
+.grammar-span-anchor--active {
+  background: color-mix(in oklch, var(--color-grammar) 14%, transparent);
+  border-radius: 4px;
+}
+
+.grammar-mobile-bar {
+  display: none;
+}
+
+.grammar-mobile-chip-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.grammar-mobile-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  border: var(--rule-hair) solid color-mix(in oklch, var(--color-grammar) 38%, transparent);
+  background: color-mix(in oklch, var(--color-grammar) 9%, transparent);
+  color: var(--color-grammar);
+  font-family: var(--font-lyric);
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-micro) var(--ease-out),
+    border-color var(--dur-micro) var(--ease-out),
+    color var(--dur-micro) var(--ease-out);
+}
+
+.grammar-mobile-chip--active {
+  background: var(--color-grammar);
+  border-color: var(--color-grammar);
+  color: var(--color-card);
+}
+
 .grammar-run::after {
   content: "";
   position: absolute;
@@ -2014,6 +2054,8 @@
   font: inherit;
   line-height: 1.25;
   vertical-align: baseline;
+  -webkit-appearance: none;
+  appearance: none;
   cursor: pointer;
   transition:
     background-image var(--dur-micro) var(--ease-out),
@@ -3205,18 +3247,111 @@
   }
 
   .analysis-hero__jp {
-    font-size: 1.4rem;
-    line-height: 2.25;
+    font-size: 1.35rem;
+    line-height: 1.4;
   }
 
+  /* 修正 iOS Safari 中 flex baseline 與 <button>/<ruby> 混排時高低不齊：改用統一底邊對齊 */
+  .annotated-sentence {
+    align-items: flex-end;
+    row-gap: 12px;
+    line-height: 1.4;
+  }
+
+  .analysis-hero__jp ruby {
+    display: inline-flex;
+    flex-direction: column-reverse;
+    align-items: center;
+    line-height: 1.25;
+    vertical-align: bottom;
+  }
+
+  .analysis-hero__jp rp {
+    display: none;
+  }
+
+  .analysis-hero__jp rt {
+    display: block;
+    line-height: 1.15;
+    margin-bottom: 1px;
+  }
+
+  .inline-mark-wrap,
+  .grammar-span-anchor {
+    display: inline-flex;
+    align-items: flex-end;
+    margin: 0;
+  }
+
+  .inline-plain,
+  .inline-plain--in-grammar,
+  .inline-mark,
+  .inline-mark--in-grammar {
+    display: inline-flex;
+    align-items: flex-end;
+    padding-top: 2px;
+    padding-bottom: 10px;
+    margin: 0;
+    line-height: 1.25;
+  }
+
+  .inline-mark--token::before,
+  .inline-mark--in-grammar::before {
+    bottom: 7px;
+  }
+
+  .inline-mark--in-grammar:hover,
+  .inline-mark--in-grammar.inline-mark--hovered,
+  .inline-mark--in-grammar.inline-mark--active,
+  .inline-mark--in-grammar.inline-mark--saved {
+    background-image: linear-gradient(
+      to top,
+      transparent 0,
+      transparent 8px,
+      var(--color-highlighter) 8px,
+      var(--color-highlighter) calc(8px + 0.52em),
+      transparent calc(8px + 0.52em)
+    );
+  }
+
+  /* 手機窄螢幕讓文法片段融入主句子流，逐片段畫波浪線避免換行錯位 */
+  .grammar-run {
+    display: contents;
+  }
+
+  .grammar-run::after {
+    display: none;
+  }
+
+  .grammar-span-anchor::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 5px;
+    background-color: var(--color-grammar);
+    -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='5' viewBox='0 0 10 5'%3E%3Cpath d='M0 3.2 Q 2.5 0.4, 5 3.2 T 10 3.2' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='5' viewBox='0 0 10 5'%3E%3Cpath d='M0 3.2 Q 2.5 0.4, 5 3.2 T 10 3.2' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+    -webkit-mask-repeat: repeat-x;
+    mask-repeat: repeat-x;
+    -webkit-mask-position: left center;
+    mask-position: left center;
+    opacity: 0.9;
+    pointer-events: none;
+  }
+
+  /* 手機版隱藏字下絕對定位文法標籤，改由句下整齊膠囊列顯示，不遮字不重疊 */
   .grammar-under-tags--anchored {
-    max-width: calc(100vw - 48px);
+    display: none;
   }
 
-  .grammar-under-tag {
-    min-height: 24px;
-    padding: 2px 4px;
-    white-space: nowrap;
+  .grammar-mobile-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding-top: 2px;
   }
 
   .player-scrubber {

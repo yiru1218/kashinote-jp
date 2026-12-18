@@ -76,7 +76,8 @@ const AnnotatedSentence = ({
         target.closest(".hover-tooltip") ||
         target.closest(".grammar-tooltip") ||
         target.closest(".inline-mark--token") ||
-        target.closest(".grammar-under-tag")
+        target.closest(".grammar-under-tag") ||
+        target.closest(".grammar-mobile-chip")
       ) {
         return;
       }
@@ -254,6 +255,36 @@ const AnnotatedSentence = ({
       )
     );
   };
+
+  const renderGrammarTooltip = (point: GrammarPoint) => (
+    <span className="grammar-tooltip" role="tooltip">
+      <span className="grammar-tooltip__head">
+        <span className="grammar-tooltip__head-main">
+          <span className="grammar-tooltip__pattern">{point.pattern}</span>
+          {point.exampleInLine && (
+            <span className="grammar-tooltip__match">
+              <CornerDownRight size={12} aria-hidden="true" />
+              <span>{point.exampleInLine}</span>
+            </span>
+          )}
+        </span>
+        <button
+          type="button"
+          className="tooltip-close-btn"
+          onClick={(event) => {
+            event.stopPropagation();
+            closeAllTooltips();
+          }}
+          aria-label="關閉文法說明"
+        >
+          <X size={14} />
+        </button>
+      </span>
+      <span className="grammar-tooltip__desc">
+        {renderHighlightedExplanation(point.explanationZh)}
+      </span>
+    </span>
+  );
 
   const renderSpanNode = (span: AnnotatedSpan, insideGrammarRun: boolean) => {
     const hasToken = viewMode !== "grammar" && span.tokenIndex !== undefined;
@@ -439,101 +470,114 @@ const AnnotatedSentence = ({
 
           return (
             <span key={segment.key} className="grammar-run">
-              {segment.spans.map((span) => (
-                <span key={`anchor-${span.key}`} className="grammar-span-anchor">
-                  {renderSpanNode(span, true)}
-                  {span.startingGrammarIndices.length > 0 && (() => {
-                    const isSingleSpanGrammar =
-                      span.startingGrammarIndices.length === 1 &&
-                      span.endingGrammarIndices.includes(span.startingGrammarIndices[0]);
+              {segment.spans.map((span) => {
+                const isGrammarHighlighted =
+                  hoveredGrammarIndex !== null &&
+                  span.grammarIndices.includes(hoveredGrammarIndex);
 
-                    return (
-                      <span
-                        className={
-                          isSingleSpanGrammar
-                            ? "grammar-under-tags grammar-under-tags--anchored grammar-under-tags--center"
-                            : "grammar-under-tags grammar-under-tags--anchored"
-                        }
-                      >
-                        {span.startingGrammarIndices.map((gIdx) => {
-                          const point = grammarPoints[gIdx];
-                          if (!point) return null;
-                          const isHovered = hoveredGrammarIndex === gIdx;
+                return (
+                  <span
+                    key={`anchor-${span.key}`}
+                    className={
+                      isGrammarHighlighted
+                        ? "grammar-span-anchor grammar-span-anchor--active"
+                        : "grammar-span-anchor"
+                    }
+                  >
+                    {renderSpanNode(span, true)}
+                    {span.startingGrammarIndices.length > 0 && (() => {
+                      const isSingleSpanGrammar =
+                        span.startingGrammarIndices.length === 1 &&
+                        span.endingGrammarIndices.includes(span.startingGrammarIndices[0]);
 
-                          return (
-                            <span
-                              key={`gtag-${gIdx}`}
-                              className="grammar-under-tag-wrap"
-                              onMouseEnter={() => {
-                                if (isTouchInteraction() || isPinnedTooltip) return;
-                                setHoveredGrammarIndex(gIdx);
-                              }}
-                              onMouseLeave={() => {
-                                if (isPinnedTooltip) return;
-                                setHoveredGrammarIndex((prev) => (prev === gIdx ? null : prev));
-                              }}
-                            >
-                              <button
-                                type="button"
-                                className={
-                                  isHovered
-                                    ? "grammar-under-tag grammar-under-tag--active"
-                                    : "grammar-under-tag"
-                                }
-                                onPointerDown={(event) => {
-                                  lastPointerTypeRef.current = event.pointerType;
-                                }}
-                                onClick={() => handleGrammarTagClick(gIdx)}
-                                onFocus={() => {
-                                  if (isTouchInteraction()) return;
+                      return (
+                        <span
+                          className={
+                            isSingleSpanGrammar
+                              ? "grammar-under-tags grammar-under-tags--anchored grammar-under-tags--center"
+                              : "grammar-under-tags grammar-under-tags--anchored"
+                          }
+                        >
+                          {span.startingGrammarIndices.map((gIdx) => {
+                            const point = grammarPoints[gIdx];
+                            if (!point) return null;
+                            const isHovered = hoveredGrammarIndex === gIdx;
+
+                            return (
+                              <span
+                                key={`gtag-${gIdx}`}
+                                className="grammar-under-tag-wrap"
+                                onMouseEnter={() => {
+                                  if (isTouchInteraction() || isPinnedTooltip) return;
                                   setHoveredGrammarIndex(gIdx);
                                 }}
-                                aria-expanded={isHovered}
+                                onMouseLeave={() => {
+                                  if (isPinnedTooltip) return;
+                                  setHoveredGrammarIndex((prev) => (prev === gIdx ? null : prev));
+                                }}
                               >
-                                {formatShortGrammarLabel(point.pattern)}
-                              </button>
+                                <button
+                                  type="button"
+                                  className={
+                                    isHovered
+                                      ? "grammar-under-tag grammar-under-tag--active"
+                                      : "grammar-under-tag"
+                                  }
+                                  onPointerDown={(event) => {
+                                    lastPointerTypeRef.current = event.pointerType;
+                                  }}
+                                  onClick={() => handleGrammarTagClick(gIdx)}
+                                  onFocus={() => {
+                                    if (isTouchInteraction()) return;
+                                    setHoveredGrammarIndex(gIdx);
+                                  }}
+                                  aria-expanded={isHovered}
+                                >
+                                  {formatShortGrammarLabel(point.pattern)}
+                                </button>
 
-                              {isHovered && point.explanationZh && (
-                                <span className="grammar-tooltip" role="tooltip">
-                                  <span className="grammar-tooltip__head">
-                                    <span className="grammar-tooltip__head-main">
-                                      <span className="grammar-tooltip__pattern">{point.pattern}</span>
-                                      {point.exampleInLine && (
-                                        <span className="grammar-tooltip__match">
-                                          <CornerDownRight size={12} aria-hidden="true" />
-                                          <span>{point.exampleInLine}</span>
-                                        </span>
-                                      )}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      className="tooltip-close-btn"
-                                      onClick={(event) => {
-                                        event.stopPropagation();
-                                        closeAllTooltips();
-                                      }}
-                                      aria-label="關閉文法說明"
-                                    >
-                                      <X size={14} />
-                                    </button>
-                                  </span>
-                                  <span className="grammar-tooltip__desc">
-                                    {renderHighlightedExplanation(point.explanationZh)}
-                                  </span>
-                                </span>
-                              )}
-                            </span>
-                          );
-                        })}
-                      </span>
-                    );
-                  })()}
-                </span>
-              ))}
+                                {isHovered && point.explanationZh && renderGrammarTooltip(point)}
+                              </span>
+                            );
+                          })}
+                        </span>
+                      );
+                    })()}
+                  </span>
+                );
+              })}
             </span>
           );
         })}
       </div>
+
+      {viewMode !== "token" && grammarPoints.length > 0 && (
+        <div className="grammar-mobile-bar" aria-label="本句文法重點">
+          {grammarPoints.map((point, gIdx) => {
+            const isActive = hoveredGrammarIndex === gIdx;
+            return (
+              <span key={`mobile-gtag-${gIdx}`} className="grammar-mobile-chip-wrap">
+                <button
+                  type="button"
+                  className={
+                    isActive
+                      ? "grammar-mobile-chip grammar-mobile-chip--active"
+                      : "grammar-mobile-chip"
+                  }
+                  onPointerDown={(event) => {
+                    lastPointerTypeRef.current = event.pointerType;
+                  }}
+                  onClick={() => handleGrammarTagClick(gIdx)}
+                  aria-expanded={isActive}
+                >
+                  {formatShortGrammarLabel(point.pattern)}
+                </button>
+                {isActive && point.explanationZh && renderGrammarTooltip(point)}
+              </span>
+            );
+          })}
+        </div>
+      )}
 
       {translationZh ? (
         <p className="analysis-hero__zh">{translationZh}</p>
