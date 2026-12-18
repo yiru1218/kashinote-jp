@@ -1,0 +1,229 @@
+import { loadYouTubeIframeApi } from "../hooks/useYouTubePlayer";
+import type { LrcLibTrack } from "./lrclibService";
+
+export interface YouTubeTrackMeta {
+  rawTitle: string;
+  title: string;
+  artist: string;
+}
+
+export const DURATION_MATCH_TOLERANCE_SEC = 5;
+
+const NOISE_PHRASE_PATTERN =
+  /\b(official\s*music\s*video|official\s*video|official\s*audio|official\s*lyric\s*video|lyric\s*video|music\s*video|full\s*ver\.?|tv\s*size|short\s*ver\.?|mv|pv|hd|4k)\b/gi;
+
+const NOISE_BRACKET_PATTERN =
+  /[(\[【（][^)\]】）]*(official|music\s*video|lyric|audio|mv|pv|full|ver\.?|cover|live|アニメ|主題歌|op|ed|公式)[^)\]】）]*[)\]】）]/gi;
+
+function cleanChannelName(rawAuthor: string): string {
+  return rawAuthor
+    .replace(/\s*-\s*Topic$/i, "")
+    .replace(/\s*(Official\s*YouTube\s*Channel|Official\s*Channel|Official|VEVO|公式チャンネル|公式)$/i, "")
+    .trim();
+}
+
+function cleanTextSegment(input: string): string {
+  return input
+    .replace(NOISE_BRACKET_PATTERN, " ")
+    .replace(NOISE_PHRASE_PATTERN, " ")
+    .replace(/\s*[|/／]\s*$/g, "")
+    .replace(/^\s*[|/／]\s*/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+/**
+ * 解析日本 MV 常見標題格式，例如：
+ * - YOASOBI「夜に駆ける」 Official Music Video
+ * - 米津玄師 - KICK BACK / Kenshi Yonezu
+ */
+export function parseYouTubeMusicTitle(rawTitle: string, rawAuthor: string): YouTubeTrackMeta {
+  const fallbackArtist = cleanChannelName(rawAuthor);
+  const cleanedFull = cleanTextSegment(rawTitle);
+
+  // 1. 優先偵測日式書名號「...」或『...』
+  const jpQuoteMatch = rawTitle.match(/^([^「『]*)[「『]([^」』]+)[」』]/);
+  if (jpQuoteMatch) {
+    const beforeQuote = cleanTextSegment(jpQuoteMatch[1]).replace(/[-–—:：]+$/, "").trim();
+    const insideQuote = cleanTextSegment(jpQuoteMatch[2]);
+    if (insideQuote) {
+      return {
+        rawTitle,
+        title: insideQuote,
+        artist: beforeQuote || fallbackArtist,
+      };
+    }
+  }
+
+  // 2. 偵測 "歌手 - 歌名" 格式
+  const dashMatch = cleanedFull.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+  if (dashMatch) {
+    const left = dashMatch[1].trim();
+    const right = dashMatch[2].split(/\s*[/／|]\s*/)[0].trim();
+    if (left && right) {
+      return {
+        rawTitle,
+        title: right,
+        artist: left,
+      };
+    }
+  }
+
+  // 3. 其餘情況直接以清洗後標題為歌名，頻道名為歌手
+  const primaryTitle = cleanedFull.split(/\s*[/／|]\s*/)[0].trim() || rawTitle.trim();
+  return {
+    rawTitle,
+    title: primaryTitle,
+    artist: fallbackArtist,
+  };
+}
+
+/**
+ * 透過公開 oEmbed API 取得 YouTube 影片標題與頻道名（免 API Key）
+ */
+export async function fetchYouTubeMetadata(videoId: string): Promise<YouTubeTrackMeta> {
+  const watchUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
+  const endpoints = [
+    `https://noembed.com/embed?url=${encodeURIComponent(watchUrl)}`,
+    `https://www.youtube.com/oembed?url=${encodeURIComponent(watchUrl)}&format=json`,
+  ];
+
+  let lastError: Error | null = null;
+  for (const endpoint of endpoints) {
+    try {
+      const response = await fetch(endpoint, {
+        headers: { Accept: "application/json" },
+      });
+      if (!response.ok) {
+        lastError = new Error(`HTTP ${response.status}`);
+        continue;
+      }
+      const data = (await response.json()) as {
+        title?: string;
+        author_name?: string;
+        error?: string;
+      };
+      if (data.error || !data.title) {
+        lastError = new Error(data.error || "無法取得影片標題");
+        continue;
+      }
+      return parseYouTubeMusicTitle(data.title, data.author_name ?? "");
+    } catch (error) {
+      lastError = error instanceof Error ? error : new Error("網路連線失敗");
+    }
+  }
+
+  throw new Error(
+    `無法自動讀取 YouTube 影片資訊（${lastError?.message ?? "未知錯誤"}），請改為手動輸入歌名。`
+  );
+}
+
+/**
+ * 透過 YouTube IFrame API 在背景讀取影片總長度（秒），免 API Key；若失敗或逾時回傳 null
+ */
+export async function fetchYouTubeDurationSec(videoId: string, timeoutMs = 4500): Promise<number | null> {
+  if (typeof window === "undefined" || typeof document === "undefined") return null;
+
+  await loadYouTubeIframeApi();
+  const ytApi = window.YT;
+  if (!ytApi?.Player) return null;
+
+  return new Promise<number | null>((resolve) => {
+    const host = document.createElement("div");
+    host.style.position = "fixed";
+    host.style.left = "-9999px";
+    host.style.top = "-9999px";
+    host.style.width = "1px";
+    host.style.height = "1px";
+    host.style.opacity = "0";
+    host.style.pointerEvents = "none";
+    document.body.appendChild(host);
+
+    const mountNode = document.createElement("div");
+    host.appendChild(mountNode);
+
+    let settled = false;
+    let player: { getDuration: () => number; destroy: () => void } | null = null;
+
+    const cleanup = (result: number | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      try {
+        player?.destroy();
+      } catch {
+        // 忽略清理階段錯誤
+      }
+      host.remove();
+      resolve(result);
+    };
+
+    const timer = window.setTimeout(() => cleanup(null), timeoutMs);
+
+    try {
+      player = new ytApi.Player(mountNode, {
+        videoId,
+        playerVars: {
+          autoplay: 0,
+          controls: 0,
+          playsinline: 1,
+        },
+        events: {
+          onReady: () => {
+            const rawDuration = player?.getDuration();
+            if (typeof rawDuration === "number" && Number.isFinite(rawDuration) && rawDuration > 0) {
+              cleanup(Math.round(rawDuration));
+            } else {
+              cleanup(null);
+            }
+          },
+          onError: () => cleanup(null),
+        },
+      });
+    } catch {
+      cleanup(null);
+    }
+  });
+}
+
+/**
+ * 依 YouTube 影片長度排序 LRCLIB 候選曲目（優先含同步時間軸且時長誤差最小者）
+ */
+export function rankTracksByDuration(
+  tracks: LrcLibTrack[],
+  videoDurationSec: number | null
+): LrcLibTrack[] {
+  if (videoDurationSec === null) return tracks;
+
+  return [...tracks].sort((a, b) => {
+    const diffA = typeof a.duration === "number" ? Math.abs(a.duration - videoDurationSec) : Number.POSITIVE_INFINITY;
+    const diffB = typeof b.duration === "number" ? Math.abs(b.duration - videoDurationSec) : Number.POSITIVE_INFINITY;
+
+    const matchA = diffA <= DURATION_MATCH_TOLERANCE_SEC ? 1 : 0;
+    const matchB = diffB <= DURATION_MATCH_TOLERANCE_SEC ? 1 : 0;
+    if (matchA !== matchB) return matchB - matchA;
+
+    const syncedA = a.syncedLyrics ? 1 : 0;
+    const syncedB = b.syncedLyrics ? 1 : 0;
+    if (matchA === 1 && syncedA !== syncedB) return syncedB - syncedA;
+
+    if (diffA !== diffB) return diffA - diffB;
+    return syncedB - syncedA;
+  });
+}
+
+export function isTrackDurationMatched(
+  track: LrcLibTrack,
+  videoDurationSec: number | null
+): boolean {
+  if (videoDurationSec === null || typeof track.duration !== "number") return false;
+  return Math.abs(track.duration - videoDurationSec) <= DURATION_MATCH_TOLERANCE_SEC;
+}
+
+export function formatDurationSec(seconds?: number | null): string {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) return "--:--";
+  const total = Math.round(seconds);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
