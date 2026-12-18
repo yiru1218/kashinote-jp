@@ -52,6 +52,7 @@ export interface Song {
   createdAt: string;
   updatedAt: string;
   lines: LyricLine[];
+  syncOffsetMs?: number;
   moodGuide?: SongMoodGuide;
 }
 

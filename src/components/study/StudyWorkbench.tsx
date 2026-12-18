@@ -69,6 +69,7 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
   const updateSongMoodGuide = useLearningStore((state) => state.updateSongMoodGuide);
   const updateSongYouTube = useLearningStore((state) => state.updateSongYouTube);
   const updateLineTimestamp = useLearningStore((state) => state.updateLineTimestamp);
+  const updateSongSyncOffset = useLearningStore((state) => state.updateSongSyncOffset);
   const clearSongTimestamps = useLearningStore((state) => state.clearSongTimestamps);
   const toggleVocab = useLearningStore((state) => state.toggleVocab);
   const toggleDisplayOption = useLearningStore((state) => state.toggleDisplayOption);
@@ -101,27 +102,35 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
     getExactCurrentTimeMs,
   } = useYouTubePlayer(song?.youtubeVideoId);
 
-  // 補償 YouTube IFrame 時間回報延遲與閱讀切換反應，讓歌詞提前約 0.25 秒切換
-  const LYRIC_SYNC_LEAD_MS = 250;
+  // 全曲統一基準延後 0.2 秒
+  const BASE_LYRIC_SYNC_OFFSET_MS = 200;
+  const syncOffsetMs = song?.syncOffsetMs ?? 0;
+  const effectiveSyncOffsetMs = BASE_LYRIC_SYNC_OFFSET_MS + syncOffsetMs;
+
+  const getAdjustedTimeMs = (rawTimeMs: number): number =>
+    Math.max(0, rawTimeMs + effectiveSyncOffsetMs);
 
   const playingLine = useMemo(() => {
     if (!song) return null;
     const syncedLines = song.lines.filter((line) => line.startTimeMs !== undefined);
     if (syncedLines.length === 0) return null;
 
-    const effectiveTimeMs = currentTimeMs + LYRIC_SYNC_LEAD_MS;
     let current = null;
     for (const line of song.lines) {
-      if (line.startTimeMs !== undefined && line.startTimeMs <= effectiveTimeMs) {
+      if (
+        line.startTimeMs !== undefined &&
+        Math.max(0, line.startTimeMs + effectiveSyncOffsetMs) <= currentTimeMs
+      ) {
         current = line;
       }
     }
     return current;
-  }, [song, currentTimeMs]);
+  }, [song, currentTimeMs, effectiveSyncOffsetMs]);
 
   const playingLineId = playingLine?.id ?? null;
 
   const noticeTimerRef = useRef<number | null>(null);
+  const spotlightRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setIsLoopLine(false);
@@ -150,14 +159,18 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
 
   const loopEndMs = useMemo(() => {
     if (!song || selectedLineIndex < 0 || selectedLine?.startTimeMs === undefined) return null;
+    const selectedAdjustedMs = Math.max(0, selectedLine.startTimeMs + effectiveSyncOffsetMs);
     for (let i = selectedLineIndex + 1; i < song.lines.length; i += 1) {
       const nextTime = song.lines[i].startTimeMs;
-      if (nextTime !== undefined && nextTime > selectedLine.startTimeMs) {
-        return nextTime;
+      if (nextTime !== undefined) {
+        const nextAdjustedMs = Math.max(0, nextTime + effectiveSyncOffsetMs);
+        if (nextAdjustedMs > selectedAdjustedMs) {
+          return nextAdjustedMs;
+        }
       }
     }
-    return selectedLine.startTimeMs + 8000;
-  }, [song, selectedLineIndex, selectedLine]);
+    return selectedAdjustedMs + 8000;
+  }, [song, selectedLineIndex, selectedLine, effectiveSyncOffsetMs]);
 
   useEffect(() => {
     if (playingLineId && isPlaying && !isSyncMode && !isLoopLine) {
@@ -178,8 +191,8 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
       return;
     }
 
-    if (currentTimeMs >= loopEndMs - 150) {
-      seekTo(selectedLine.startTimeMs);
+    if (currentTimeMs >= loopEndMs - 50) {
+      seekTo(Math.max(0, selectedLine.startTimeMs + effectiveSyncOffsetMs));
     }
   }, [
     isLoopLine,
@@ -190,6 +203,7 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
     selectedLine,
     loopEndMs,
     currentTimeMs,
+    effectiveSyncOffsetMs,
     seekTo,
   ]);
 
@@ -330,8 +344,24 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
 
     setSelectedLineId(targetLine.id);
     if (!isSyncMode && isPlaying && song.youtubeVideoId && isReady && targetLine.startTimeMs !== undefined) {
-      seekTo(targetLine.startTimeMs);
+      seekTo(getAdjustedTimeMs(targetLine.startTimeMs));
     }
+  };
+
+  const handleAdjustSyncOffset = (deltaMs: number) => {
+    if (!song) return;
+    updateSongSyncOffset(song.id, syncOffsetMs + deltaMs);
+  };
+
+  const handleResetSyncOffset = () => {
+    if (!song || syncOffsetMs === 0) return;
+    updateSongSyncOffset(song.id, 0);
+  };
+
+  const formatSyncOffsetLabel = (offsetMs: number): string => {
+    if (offsetMs === 0) return "0.0s";
+    const sign = offsetMs > 0 ? "+" : "-";
+    return `${sign}${(Math.abs(offsetMs) / 1000).toFixed(1)}s`;
   };
 
   const handleCyclePlaybackRate = () => {
@@ -348,7 +378,7 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
     setIsLoopLine((prev) => {
       const next = !prev;
       if (next && song?.youtubeVideoId && isReady && selectedLine?.startTimeMs !== undefined) {
-        seekTo(selectedLine.startTimeMs);
+        seekTo(getAdjustedTimeMs(selectedLine.startTimeMs));
       }
       return next;
     });
@@ -361,7 +391,7 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
     const targetLine = song.lines[targetIndex];
     const nowMs = getExactCurrentTimeMs();
 
-    updateLineTimestamp(song.id, targetLine.id, nowMs);
+    updateLineTimestamp(song.id, targetLine.id, Math.max(0, nowMs - effectiveSyncOffsetMs));
 
     const nextLine = song.lines[targetIndex + 1];
     if (nextLine) {
@@ -676,6 +706,65 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
                       </button>
                     </div>
                   </div>
+
+                  {syncedCount > 0 && !isSyncMode && (
+                    <div className="player-sync-bar" aria-label="歌詞換句時間微調">
+                      <div className="player-sync-bar__meta">
+                        <span className="player-sync-bar__label">換句微調</span>
+                        <button
+                          type="button"
+                          className={
+                            syncOffsetMs !== 0
+                              ? "player-sync-bar__value player-sync-bar__value--active num"
+                              : "player-sync-bar__value num"
+                          }
+                          onClick={handleResetSyncOffset}
+                          disabled={syncOffsetMs === 0}
+                          title={
+                            syncOffsetMs !== 0
+                              ? "點擊歸零（恢復預設基準 +0.2s）"
+                              : "目前使用預設基準（+0.2s）"
+                          }
+                        >
+                          {formatSyncOffsetLabel(syncOffsetMs)}
+                        </button>
+                      </div>
+                      <div className="player-sync-bar__steps" role="group" aria-label="調整歌詞換句偏移量">
+                        <button
+                          type="button"
+                          className="player-sync-bar__btn num"
+                          onClick={() => handleAdjustSyncOffset(-500)}
+                          title="提前 0.5 秒換句"
+                        >
+                          -0.5
+                        </button>
+                        <button
+                          type="button"
+                          className="player-sync-bar__btn num"
+                          onClick={() => handleAdjustSyncOffset(-100)}
+                          title="提前 0.1 秒換句"
+                        >
+                          -0.1
+                        </button>
+                        <button
+                          type="button"
+                          className="player-sync-bar__btn num"
+                          onClick={() => handleAdjustSyncOffset(100)}
+                          title="延後 0.1 秒換句"
+                        >
+                          +0.1
+                        </button>
+                        <button
+                          type="button"
+                          className="player-sync-bar__btn num"
+                          onClick={() => handleAdjustSyncOffset(500)}
+                          title="延後 0.5 秒換句"
+                        >
+                          +0.5
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </>
             ) : (
@@ -704,7 +793,7 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
           </div>
         </section>
 
-        <div className="stage-spotlight">
+        <div ref={spotlightRef} className="stage-spotlight">
           <AnalysisPanel
             songId={song.id}
             songTitle={song.title}
@@ -733,7 +822,12 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
             onSelectPlayingLine={
               playingLine ? () => setSelectedLineId(playingLine.id) : undefined
             }
-            onSeekTo={song.youtubeVideoId && isReady ? seekTo : undefined}
+            syncOffsetMs={effectiveSyncOffsetMs}
+            onSeekTo={
+              song.youtubeVideoId && isReady
+                ? (rawTimeMs) => seekTo(getAdjustedTimeMs(rawTimeMs))
+                : undefined
+            }
             onToggleVocab={toggleVocab}
             onAnalyzeAll={() => handleAnalyzeSong(false)}
             onOpenSettings={() => setActiveView("settings")}
@@ -743,10 +837,14 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
 
       {isSyncMode && song.lines.length > 0 && (
         <div className="sync-banner" role="status">
-          <span>
-            打軸模式：播放時唱到「{selectedLine?.originalText.slice(0, 14) ?? ""}」按空白鍵或右側按鈕記錄時間。
+          <span className="sync-banner__text">
+            打軸模式：唱到「{selectedLine?.originalText.slice(0, 14) ?? ""}」按空白鍵或點擊按鈕記錄時間。
           </span>
-          <button type="button" className="btn btn--sm btn--primary" onClick={handleStampCurrentLine}>
+          <button
+            type="button"
+            className="btn btn--primary sync-banner__btn"
+            onClick={handleStampCurrentLine}
+          >
             記錄目前時間 ({formatTimeMs(currentTimeMs)})
           </button>
         </div>
@@ -772,7 +870,7 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
               中文翻譯
             </button>
           </div>
-          <span className="field__hint">滑鼠移到上方單字即可預覽意思；點下方任一句切換</span>
+          <span className="field__hint">點選或移至上方單字可預覽意思；點下方任一句切換</span>
         </div>
 
         {song.lines.length === 0 ? (
@@ -832,14 +930,31 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
                     setSelectedLineId(line.id);
                     if (isSyncMode) return;
                     if (line.startTimeMs !== undefined && song.youtubeVideoId && isReady) {
-                      seekTo(line.startTimeMs);
+                      seekTo(getAdjustedTimeMs(line.startTimeMs));
+                    }
+                    if (
+                      typeof window !== "undefined" &&
+                      window.matchMedia("(max-width: 64rem)").matches &&
+                      spotlightRef.current
+                    ) {
+                      const rect = spotlightRef.current.getBoundingClientRect();
+                      if (rect.top < 80 || rect.top > window.innerHeight - 120) {
+                        spotlightRef.current.scrollIntoView({
+                          behavior: "smooth",
+                          block: "start",
+                        });
+                      }
                     }
                   }}
                 >
                   <span className="lyric-row__time-wrap">
                     {isActivePlaying && <span className="live-dot live-dot--playing" aria-hidden="true" />}
                     <span className="lyric-row__time num">
-                      {formatTimeMs(line.startTimeMs)}
+                      {formatTimeMs(
+                        line.startTimeMs !== undefined
+                          ? getAdjustedTimeMs(line.startTimeMs)
+                          : undefined
+                      )}
                     </span>
                   </span>
                   <div className="lyric-row__body">

@@ -57,6 +57,23 @@ const ImportSongModal = ({ onClose, onCreate }: ImportSongModalProps) => {
 
   const lastFetchedVideoIdRef = useRef<string | null>(null);
   const fetchSeqRef = useRef(0);
+
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onClose();
+      }
+    };
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [onClose]);
   // #endregion
 
   // #region 🌐 API Services
@@ -266,7 +283,18 @@ const ImportSongModal = ({ onClose, onCreate }: ImportSongModalProps) => {
 
   // #region 🎨 Render UI
   return (
-    <div id="import-song-backdrop" className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="import-song-title">
+    <div
+      id="import-song-backdrop"
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="import-song-title"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) {
+          onClose();
+        }
+      }}
+    >
       <div className="modal">
         <div className="modal__header">
           <h2 id="import-song-title" className="modal__title">
@@ -282,7 +310,7 @@ const ImportSongModal = ({ onClose, onCreate }: ImportSongModalProps) => {
             <label htmlFor="song-youtube-input" className="field__label">
               YouTube 網址或影片 ID（貼上後自動抓取歌名、片長與歌詞）
             </label>
-            <div style={{ display: "flex", gap: "8px" }}>
+            <div className="input-action-row">
               <input
                 id="song-youtube-input"
                 type="text"

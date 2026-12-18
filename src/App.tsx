@@ -4,7 +4,7 @@
 //* =========================================================================
 
 // #region ⚛️ React Core
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 // #endregion
 
 // #region 📦 Third-party
@@ -43,6 +43,8 @@ const App = () => {
   // #region 💾 Local State
   const [isImportOpen, setIsImportOpen] = useState(false);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
+  const [isMobileAccountOpen, setIsMobileAccountOpen] = useState(false);
+  const mobileAccountRef = useRef<HTMLDivElement | null>(null);
   // #endregion
 
   // #region 🎣 Hooks
@@ -79,17 +81,46 @@ const App = () => {
   useEffect(() => {
     return initAuth();
   }, [initAuth]);
+
+  useEffect(() => {
+    if (!authUser) {
+      setIsMobileAccountOpen(false);
+    }
+  }, [authUser]);
+
+  useEffect(() => {
+    if (!isMobileAccountOpen) return;
+
+    const handlePointerDown = (event: PointerEvent) => {
+      if (mobileAccountRef.current && !mobileAccountRef.current.contains(event.target as Node)) {
+        setIsMobileAccountOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setIsMobileAccountOpen(false);
+      }
+    };
+
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isMobileAccountOpen]);
   // #endregion
 
   // #region 🌐 API Services
   // #endregion
 
   // #region ⚙️ Logic / Handlers
-  const navItems: Array<{ id: AppView; label: string; count?: number }> = [
-    { id: "study", label: "學習工作台" },
-    { id: "library", label: "曲庫", count: songs.length },
-    { id: "vocab", label: "單字本", count: vocabCount },
-    { id: "settings", label: "設定" },
+  const navItems: Array<{ id: AppView; label: string; mobileLabel: string; count?: number }> = [
+    { id: "study", label: "學習工作台", mobileLabel: "學習" },
+    { id: "library", label: "曲庫", mobileLabel: "曲庫", count: songs.length },
+    { id: "vocab", label: "單字本", mobileLabel: "單字", count: vocabCount },
+    { id: "settings", label: "設定", mobileLabel: "設定" },
   ];
 
   const renderNavIcon = (id: AppView) => {
@@ -283,21 +314,88 @@ const App = () => {
 
             <div className="mobile-topbar__actions">
               {isSupabaseConfigured && (
-                <button
-                  type="button"
-                  className="btn btn--sm btn--icon"
-                  onClick={() => (authUser ? void syncNow() : setIsAuthOpen(true))}
-                  aria-label={authUser ? `已登入 ${authUser.email}，點擊同步` : "登入以雲端同步"}
-                  title={authUser ? `${authUser.email}（${syncStatusLabel}）` : "登入以雲端同步"}
-                >
-                  {syncStatus === "syncing" ? (
-                    <Loader2 size={15} className="spin" />
-                  ) : authUser ? (
-                    <Cloud size={15} />
-                  ) : (
-                    <CloudOff size={15} />
+                <div ref={mobileAccountRef} className="mobile-account-wrap">
+                  <button
+                    type="button"
+                    className={
+                      syncStatus === "error"
+                        ? "btn btn--sm btn--icon mobile-account-trigger mobile-account-trigger--error"
+                        : isMobileAccountOpen
+                          ? "btn btn--sm btn--icon btn--accent"
+                          : "btn btn--sm btn--icon"
+                    }
+                    onClick={() =>
+                      authUser ? setIsMobileAccountOpen((prev) => !prev) : setIsAuthOpen(true)
+                    }
+                    aria-expanded={authUser ? isMobileAccountOpen : undefined}
+                    aria-haspopup={authUser ? "dialog" : undefined}
+                    aria-label={authUser ? `帳號與雲端同步（${syncStatusLabel}）` : "登入以雲端同步"}
+                    title={authUser ? `${authUser.email}（${syncStatusLabel}）` : "登入以雲端同步"}
+                  >
+                    {syncStatus === "syncing" ? (
+                      <Loader2 size={15} className="spin" />
+                    ) : syncStatus === "error" ? (
+                      <AlertCircle size={15} />
+                    ) : authUser ? (
+                      <Cloud size={15} />
+                    ) : (
+                      <CloudOff size={15} />
+                    )}
+                  </button>
+
+                  {authUser && isMobileAccountOpen && (
+                    <div className="mobile-account-popover" role="dialog" aria-label="帳號與雲端同步">
+                      <div className="mobile-account-popover__head">
+                        <span className="account-card__status">
+                          {syncStatus === "syncing" ? (
+                            <Loader2 size={13} className="spin" />
+                          ) : syncStatus === "error" ? (
+                            <AlertCircle size={13} />
+                          ) : (
+                            <Cloud size={13} />
+                          )}
+                          <span
+                            className={
+                              syncStatus === "error"
+                                ? "account-card__status-text account-card__status-text--error"
+                                : "account-card__status-text"
+                            }
+                          >
+                            {syncStatusLabel}
+                          </span>
+                        </span>
+                      </div>
+                      <div className="mobile-account-popover__email">{authUser.email}</div>
+                      {syncError && (
+                        <div className="mobile-account-popover__error" role="alert">
+                          {syncError}
+                        </div>
+                      )}
+                      <div className="mobile-account-popover__actions">
+                        <button
+                          type="button"
+                          className="btn btn--sm"
+                          onClick={() => void syncNow()}
+                          disabled={syncStatus === "syncing"}
+                        >
+                          <RefreshCw size={13} />
+                          <span>立即同步</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn--sm btn--ghost"
+                          onClick={() => {
+                            setIsMobileAccountOpen(false);
+                            void signOut();
+                          }}
+                        >
+                          <LogOut size={13} />
+                          <span>登出</span>
+                        </button>
+                      </div>
+                    </div>
                   )}
-                </button>
+                </div>
               )}
               <button
                 type="button"
@@ -314,7 +412,7 @@ const App = () => {
                 onClick={() => setIsImportOpen(true)}
               >
                 <Plus size={14} />
-                <span>新增歌曲</span>
+                <span className="mobile-add-btn__label">新增</span>
               </button>
             </div>
           </div>
@@ -330,7 +428,7 @@ const App = () => {
               >
                 <span className="nav-item__left">
                   {renderNavIcon(item.id)}
-                  <span>{item.label}</span>
+                  <span>{item.mobileLabel}</span>
                 </span>
                 {item.count !== undefined && (
                   <span className="nav-item__count">{item.count}</span>

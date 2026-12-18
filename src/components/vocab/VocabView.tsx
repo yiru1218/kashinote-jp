@@ -74,7 +74,7 @@ const VocabView = () => {
         <div className="empty-state">
           <div className="empty-state__title">目前還沒有收藏單字</div>
           <p className="empty-state__desc">
-            回到學習工作台，在右側分析面板點擊任一單字並按下「收藏」，它就會出現在這裡。
+            回到學習工作台，在逐句分析面板點選任一單字並按下「收藏」，它就會出現在這裡。
           </p>
           <button
             type="button"

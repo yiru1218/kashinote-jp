@@ -4,11 +4,11 @@
 //* =========================================================================
 
 // #region ⚛️ React Core
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 // #endregion
 
 // #region 📦 Third-party
-import { Bookmark, BookmarkCheck, CornerDownRight } from "lucide-react";
+import { Bookmark, BookmarkCheck, CornerDownRight, X } from "lucide-react";
 // #endregion
 
 // #region 🏠 Local Assets & Components
@@ -52,6 +52,9 @@ const AnnotatedSentence = ({
   const [hoveredSpanKey, setHoveredSpanKey] = useState<string | null>(null);
   const [hoveredTokenIndex, setHoveredTokenIndex] = useState<number | null>(null);
   const [hoveredGrammarIndex, setHoveredGrammarIndex] = useState<number | null>(null);
+  const [isPinnedTooltip, setIsPinnedTooltip] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const lastPointerTypeRef = useRef<string>("mouse");
   // #endregion
 
   // #region 🎣 Hooks
@@ -59,7 +62,46 @@ const AnnotatedSentence = ({
     setHoveredSpanKey(null);
     setHoveredTokenIndex(null);
     setHoveredGrammarIndex(null);
+    setIsPinnedTooltip(false);
   }, [originalText]);
+
+  useEffect(() => {
+    if (hoveredSpanKey === null && hoveredGrammarIndex === null) return;
+
+    const handlePointerDownOutside = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      // 點擊浮卡本體或觸發按鈕本身時交由各自的 click handler 處理
+      if (
+        target.closest(".hover-tooltip") ||
+        target.closest(".grammar-tooltip") ||
+        target.closest(".inline-mark--token") ||
+        target.closest(".grammar-under-tag")
+      ) {
+        return;
+      }
+      setHoveredSpanKey(null);
+      setHoveredTokenIndex(null);
+      setHoveredGrammarIndex(null);
+      setIsPinnedTooltip(false);
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setHoveredSpanKey(null);
+        setHoveredTokenIndex(null);
+        setHoveredGrammarIndex(null);
+        setIsPinnedTooltip(false);
+      }
+    };
+
+    document.addEventListener("pointerdown", handlePointerDownOutside);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDownOutside);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [hoveredSpanKey, hoveredGrammarIndex]);
 
   const spans = useMemo(
     () => buildAnnotatedSentence(originalText, rubySegments, tokens, grammarPoints),
@@ -131,7 +173,24 @@ const AnnotatedSentence = ({
       )
     );
 
-  const handleTokenClick = (tokenIndex?: number) => {
+  const isTouchInteraction = (): boolean => {
+    if (lastPointerTypeRef.current && lastPointerTypeRef.current !== "mouse") {
+      return true;
+    }
+    if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+      return window.matchMedia("(hover: none), (pointer: coarse)").matches;
+    }
+    return false;
+  };
+
+  const closeAllTooltips = () => {
+    setHoveredSpanKey(null);
+    setHoveredTokenIndex(null);
+    setHoveredGrammarIndex(null);
+    setIsPinnedTooltip(false);
+  };
+
+  const handleToggleTokenVocab = (tokenIndex?: number) => {
     const canShowToken = viewMode !== "grammar" && tokenIndex !== undefined;
     if (!canShowToken) return;
     const token = tokens[tokenIndex];
@@ -139,7 +198,39 @@ const AnnotatedSentence = ({
     onToggleVocab(token);
   };
 
+  const handleTokenButtonClick = (spanKey: string, tokenIndex?: number) => {
+    const canShowToken = viewMode !== "grammar" && tokenIndex !== undefined;
+    if (!canShowToken) return;
+
+    // 觸控裝置：點單字改為展開／收合浮卡預覽，由浮卡內按鈕執行收藏以避免誤觸
+    if (isTouchInteraction()) {
+      if (hoveredSpanKey === spanKey && isPinnedTooltip) {
+        closeAllTooltips();
+      } else {
+        setHoveredGrammarIndex(null);
+        setHoveredSpanKey(spanKey);
+        setHoveredTokenIndex(tokenIndex);
+        setIsPinnedTooltip(true);
+      }
+      return;
+    }
+
+    handleToggleTokenVocab(tokenIndex);
+  };
+
+  const handleGrammarTagClick = (grammarIndex: number) => {
+    if (hoveredGrammarIndex === grammarIndex && isPinnedTooltip) {
+      closeAllTooltips();
+      return;
+    }
+    setHoveredSpanKey(null);
+    setHoveredTokenIndex(null);
+    setHoveredGrammarIndex(grammarIndex);
+    setIsPinnedTooltip(true);
+  };
+
   const clearHover = () => {
+    if (isPinnedTooltip) return;
     setHoveredSpanKey(null);
     setHoveredTokenIndex(null);
   };
@@ -211,6 +302,7 @@ const AnnotatedSentence = ({
         key={span.key}
         className="inline-mark-wrap"
         onMouseEnter={() => {
+          if (isTouchInteraction() || isPinnedTooltip) return;
           setHoveredSpanKey(span.key);
           setHoveredTokenIndex(span.tokenIndex ?? null);
         }}
@@ -219,12 +311,15 @@ const AnnotatedSentence = ({
         <button
           type="button"
           className={classNames.join(" ")}
-          onClick={() => handleTokenClick(span.tokenIndex)}
+          onPointerDown={(event) => {
+            lastPointerTypeRef.current = event.pointerType;
+          }}
+          onClick={() => handleTokenButtonClick(span.key, span.tokenIndex)}
           onFocus={() => {
+            if (isTouchInteraction()) return;
             setHoveredSpanKey(span.key);
             setHoveredTokenIndex(span.tokenIndex ?? null);
           }}
-          onBlur={clearHover}
           aria-pressed={isSaved}
         >
           {renderPieces(span.rubyPieces)}
@@ -246,6 +341,17 @@ const AnnotatedSentence = ({
                 {hoveredToken.jlptLevel && (
                   <span className="tag tag--accent-soft">{hoveredToken.jlptLevel}</span>
                 )}
+                <button
+                  type="button"
+                  className="tooltip-close-btn"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    closeAllTooltips();
+                  }}
+                  aria-label="關閉單字說明"
+                >
+                  <X size={14} />
+                </button>
               </span>
             </span>
 
@@ -266,7 +372,10 @@ const AnnotatedSentence = ({
                     ? "hover-tooltip__hint hover-tooltip__hint--saved"
                     : "hover-tooltip__hint"
                 }
-                onClick={() => handleTokenClick(span.tokenIndex)}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  handleToggleTokenVocab(span.tokenIndex);
+                }}
                 aria-pressed={isSaved}
               >
                 {isSaved ? <BookmarkCheck size={12} /> : <Bookmark size={12} />}
@@ -282,7 +391,7 @@ const AnnotatedSentence = ({
 
   // #region 🎨 Render UI
   return (
-    <div id="annotated-sentence-root" className="annotated-block">
+    <div id="annotated-sentence-root" ref={rootRef} className="annotated-block">
       {(tokens.length > 0 || grammarPoints.length > 0) && (
         <div className="inline-controls-row inline-controls-row--top">
           <div className="inline-mode-group" role="group" aria-label="句子標註顯示模式">
@@ -355,36 +464,58 @@ const AnnotatedSentence = ({
                             <span
                               key={`gtag-${gIdx}`}
                               className="grammar-under-tag-wrap"
-                              onMouseEnter={() => setHoveredGrammarIndex(gIdx)}
-                              onMouseLeave={() =>
-                                setHoveredGrammarIndex((prev) => (prev === gIdx ? null : prev))
-                              }
+                              onMouseEnter={() => {
+                                if (isTouchInteraction() || isPinnedTooltip) return;
+                                setHoveredGrammarIndex(gIdx);
+                              }}
+                              onMouseLeave={() => {
+                                if (isPinnedTooltip) return;
+                                setHoveredGrammarIndex((prev) => (prev === gIdx ? null : prev));
+                              }}
                             >
-                              <span
-                                tabIndex={0}
+                              <button
+                                type="button"
                                 className={
                                   isHovered
                                     ? "grammar-under-tag grammar-under-tag--active"
                                     : "grammar-under-tag"
                                 }
-                                onFocus={() => setHoveredGrammarIndex(gIdx)}
-                                onBlur={() =>
-                                  setHoveredGrammarIndex((prev) => (prev === gIdx ? null : prev))
-                                }
+                                onPointerDown={(event) => {
+                                  lastPointerTypeRef.current = event.pointerType;
+                                }}
+                                onClick={() => handleGrammarTagClick(gIdx)}
+                                onFocus={() => {
+                                  if (isTouchInteraction()) return;
+                                  setHoveredGrammarIndex(gIdx);
+                                }}
+                                aria-expanded={isHovered}
                               >
                                 {formatShortGrammarLabel(point.pattern)}
-                              </span>
+                              </button>
 
                               {isHovered && point.explanationZh && (
                                 <span className="grammar-tooltip" role="tooltip">
                                   <span className="grammar-tooltip__head">
-                                    <span className="grammar-tooltip__pattern">{point.pattern}</span>
-                                    {point.exampleInLine && (
-                                      <span className="grammar-tooltip__match">
-                                        <CornerDownRight size={12} aria-hidden="true" />
-                                        <span>{point.exampleInLine}</span>
-                                      </span>
-                                    )}
+                                    <span className="grammar-tooltip__head-main">
+                                      <span className="grammar-tooltip__pattern">{point.pattern}</span>
+                                      {point.exampleInLine && (
+                                        <span className="grammar-tooltip__match">
+                                          <CornerDownRight size={12} aria-hidden="true" />
+                                          <span>{point.exampleInLine}</span>
+                                        </span>
+                                      )}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      className="tooltip-close-btn"
+                                      onClick={(event) => {
+                                        event.stopPropagation();
+                                        closeAllTooltips();
+                                      }}
+                                      aria-label="關閉文法說明"
+                                    >
+                                      <X size={14} />
+                                    </button>
                                   </span>
                                   <span className="grammar-tooltip__desc">
                                     {renderHighlightedExplanation(point.explanationZh)}

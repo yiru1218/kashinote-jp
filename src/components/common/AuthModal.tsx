@@ -4,7 +4,7 @@
 //* =========================================================================
 
 // #region ⚛️ React Core
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 // #endregion
 
 // #region 📦 Third-party
@@ -35,6 +35,23 @@ const AuthModal = ({ onClose }: AuthModalProps) => {
   const isAuthLoading = useAuthStore((state) => state.isAuthLoading);
   const signInWithEmail = useAuthStore((state) => state.signInWithEmail);
   const signUpWithEmail = useAuthStore((state) => state.signUpWithEmail);
+
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !isAuthLoading) {
+        onClose();
+      }
+    };
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isAuthLoading, onClose]);
   // #endregion
 
   // #region 🌐 API Services
@@ -97,6 +114,11 @@ const AuthModal = ({ onClose }: AuthModalProps) => {
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-modal-title"
+      onClick={(event) => {
+        if (event.target === event.currentTarget && !isAuthLoading) {
+          onClose();
+        }
+      }}
     >
       <div className="modal auth-modal">
         <div className="modal__header">

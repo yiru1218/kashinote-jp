@@ -39,6 +39,7 @@ const CustomSelect = ({
 }: CustomSelectProps) => {
   // #region 💾 Local State
   const [isOpen, setIsOpen] = useState(false);
+  const [openUpward, setOpenUpward] = useState(false);
   // #endregion
 
   // #region 🎣 Hooks
@@ -47,7 +48,7 @@ const CustomSelect = ({
   useEffect(() => {
     if (!isOpen) return;
 
-    const handleClickOutside = (event: MouseEvent) => {
+    const handlePointerDownOutside = (event: PointerEvent) => {
       if (wrapperRef.current && !wrapperRef.current.contains(event.target as Node)) {
         setIsOpen(false);
       }
@@ -59,10 +60,10 @@ const CustomSelect = ({
       }
     };
 
-    document.addEventListener("mousedown", handleClickOutside);
+    document.addEventListener("pointerdown", handlePointerDownOutside);
     document.addEventListener("keydown", handleKeyDown);
     return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("pointerdown", handlePointerDownOutside);
       document.removeEventListener("keydown", handleKeyDown);
     };
   }, [isOpen]);
@@ -73,6 +74,19 @@ const CustomSelect = ({
 
   // #region ⚙️ Logic / Handlers
   const selectedOption = options.find((opt) => opt.value === value);
+
+  const handleToggleOpen = () => {
+    setIsOpen((prev) => {
+      const next = !prev;
+      if (next && wrapperRef.current) {
+        const rect = wrapperRef.current.getBoundingClientRect();
+        const spaceBelow = window.innerHeight - rect.bottom;
+        const spaceAbove = rect.top;
+        setOpenUpward(spaceBelow < 260 && spaceAbove > spaceBelow);
+      }
+      return next;
+    });
+  };
 
   const handleSelect = (nextValue: string) => {
     onChange(nextValue);
@@ -90,7 +104,7 @@ const CustomSelect = ({
         aria-haspopup="listbox"
         aria-expanded={isOpen}
         aria-label={ariaLabel}
-        onClick={() => setIsOpen((prev) => !prev)}
+        onClick={handleToggleOpen}
       >
         <span className={selectedOption ? "custom-select__value" : "custom-select__placeholder"}>
           {selectedOption ? selectedOption.label : placeholder}
@@ -103,7 +117,11 @@ const CustomSelect = ({
       </button>
 
       {isOpen && (
-        <ul className="custom-select__menu" role="listbox" aria-label={ariaLabel}>
+        <ul
+          className={openUpward ? "custom-select__menu custom-select__menu--up" : "custom-select__menu"}
+          role="listbox"
+          aria-label={ariaLabel}
+        >
           {options.map((option) => {
             const isSelected = option.value === value;
             return (

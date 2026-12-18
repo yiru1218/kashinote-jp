@@ -30,6 +30,7 @@ interface AnalysisPanelProps {
   isPlaying?: boolean;
   isLoopLine?: boolean;
   playingLine?: LyricLine | null;
+  syncOffsetMs?: number;
   onPrevLine?: () => void;
   onNextLine?: () => void;
   onToggleLoopLine?: () => void;
@@ -60,6 +61,7 @@ const AnalysisPanel = ({
   isPlaying = false,
   isLoopLine = false,
   playingLine = null,
+  syncOffsetMs = 0,
   onPrevLine,
   onNextLine,
   onToggleLoopLine,
@@ -134,7 +136,9 @@ const AnalysisPanel = ({
             {totalLines > 0 && lineIndex >= 0 && (
               <span className="analysis-hero__meta num">
                 {lineIndex + 1} / {totalLines}
-                {line.startTimeMs !== undefined ? ` · ${formatTimeMs(line.startTimeMs)}` : ""}
+                {line.startTimeMs !== undefined
+                  ? ` · ${formatTimeMs(Math.max(0, line.startTimeMs + syncOffsetMs))}`
+                  : ""}
               </span>
             )}
             {!line.analyzed && <span className="tag tag--out">尚未分析</span>}

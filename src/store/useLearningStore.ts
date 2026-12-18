@@ -41,6 +41,7 @@ interface LearningState {
   updateSongMoodGuide: (songId: string, moodGuide: SongMoodGuide) => void;
   updateSongYouTube: (songId: string, youtubeUrl: string, youtubeVideoId?: string) => void;
   updateLineTimestamp: (songId: string, lineId: string, startTimeMs: number) => void;
+  updateSongSyncOffset: (songId: string, syncOffsetMs: number) => void;
   clearSongTimestamps: (songId: string) => void;
   deleteSong: (songId: string) => void;
   setSelectedLineId: (lineId: string | null) => void;
@@ -185,12 +186,29 @@ export const useLearningStore = create<LearningState>()(
           ),
         })),
 
+      updateSongSyncOffset: (songId, syncOffsetMs) =>
+        set((state) => {
+          const clampedOffset = Math.max(-30000, Math.min(30000, Math.round(syncOffsetMs)));
+          return {
+            songs: state.songs.map((song) =>
+              song.id === songId
+                ? {
+                    ...song,
+                    syncOffsetMs: clampedOffset,
+                    updatedAt: new Date().toISOString(),
+                  }
+                : song
+            ),
+          };
+        }),
+
       clearSongTimestamps: (songId) =>
         set((state) => ({
           songs: state.songs.map((song) =>
             song.id === songId
               ? {
                   ...song,
+                  syncOffsetMs: 0,
                   updatedAt: new Date().toISOString(),
                   lines: song.lines.map((line) => ({ ...line, startTimeMs: undefined })),
                 }

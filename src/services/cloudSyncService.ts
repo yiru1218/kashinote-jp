@@ -171,6 +171,11 @@ export function mergeLocalAndCloudData(
     if (localTime > cloudTime) {
       mergedSongMap.set(localSong.id, localSong);
       songsToUpload.push(localSong);
+    } else if (cloudSong.syncOffsetMs === undefined && localSong.syncOffsetMs !== undefined) {
+      mergedSongMap.set(localSong.id, {
+        ...cloudSong,
+        syncOffsetMs: localSong.syncOffsetMs,
+      });
     }
   }
 
