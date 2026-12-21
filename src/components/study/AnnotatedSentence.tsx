@@ -4,7 +4,7 @@
 //* =========================================================================
 
 // #region ⚛️ React Core
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent } from "react";
 // #endregion
 
 // #region 📦 Third-party
@@ -12,9 +12,11 @@ import { Bookmark, BookmarkCheck, CornerDownRight, X } from "lucide-react";
 // #endregion
 
 // #region 🏠 Local Assets & Components
-import type { GrammarPoint, LyricToken, RubySegment } from "../../types/song";
+import type { GrammarPoint, LyricSyllable, LyricToken, RubySegment } from "../../types/song";
 import {
   buildAnnotatedSentence,
+  buildCharTimingMap,
+  computePieceKaraokeProgress,
   type AnnotatedSpan,
   type InlineRubyPiece,
 } from "../../utils/annotateSentence";
@@ -26,6 +28,10 @@ interface AnnotatedSentenceProps {
   rubySegments?: RubySegment[];
   tokens: LyricToken[];
   grammarPoints: GrammarPoint[];
+  syllables?: LyricSyllable[];
+  isPlaying?: boolean;
+  karaokeTimeMs?: number;
+  getLiveKaraokeTimeMs?: () => number;
   showRuby: boolean;
   isTokenSaved: (token: LyricToken) => boolean;
   onToggleVocab: (token: LyricToken) => void;
@@ -38,12 +44,18 @@ type RenderSegment =
   | { type: "span"; span: AnnotatedSpan }
   | { type: "grammar-run"; spans: AnnotatedSpan[]; grammarIndices: number[]; key: string };
 
-const AnnotatedSentence = ({
+const MOBILE_MEDIA_QUERY = "(max-width: 48rem)";
+
+const AnnotatedSentence = memo(({
   originalText,
   translationZh,
   rubySegments,
   tokens,
   grammarPoints,
+  syllables,
+  isPlaying = false,
+  karaokeTimeMs,
+  getLiveKaraokeTimeMs,
   showRuby,
   isTokenSaved,
   onToggleVocab,
@@ -55,17 +67,38 @@ const AnnotatedSentence = ({
   const [hoveredTokenIndex, setHoveredTokenIndex] = useState<number | null>(null);
   const [hoveredGrammarIndex, setHoveredGrammarIndex] = useState<number | null>(null);
   const [isPinnedTooltip, setIsPinnedTooltip] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia(MOBILE_MEDIA_QUERY).matches
+      : false
+  );
   const rootRef = useRef<HTMLDivElement | null>(null);
   const lastPointerTypeRef = useRef<string>("mouse");
+  const getLiveKaraokeTimeMsRef = useRef(getLiveKaraokeTimeMs);
+  getLiveKaraokeTimeMsRef.current = getLiveKaraokeTimeMs;
   // #endregion
 
   // #region 🎣 Hooks
+  // 監聽行動／桌面斷點，避免文法說明浮卡同時渲染兩份 DOM 影響邊界定位與輔助科技
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mql = window.matchMedia(MOBILE_MEDIA_QUERY);
+    const handleChange = () => setIsMobileViewport(mql.matches);
+    handleChange();
+    mql.addEventListener("change", handleChange);
+    return () => mql.removeEventListener("change", handleChange);
+  }, []);
+
+  // 切換句子或標註模式時清空浮卡狀態，避免卸載後殘留 isInspecting 鎖死自動播放
   useEffect(() => {
     setHoveredSpanKey(null);
     setHoveredTokenIndex(null);
     setHoveredGrammarIndex(null);
     setIsPinnedTooltip(false);
-  }, [originalText]);
+  }, [originalText, viewMode]);
+
+  const hasSyllables = Array.isArray(syllables) && syllables.length > 0;
+  const isKaraokeActive = karaokeTimeMs !== undefined && hasSyllables;
 
   useEffect(() => {
     const isInspecting = hoveredSpanKey !== null || hoveredGrammarIndex !== null;
@@ -84,7 +117,6 @@ const AnnotatedSentence = ({
     const handlePointerDownOutside = (event: PointerEvent) => {
       const target = event.target as HTMLElement | null;
       if (!target) return;
-      // 點擊浮卡本體或觸發按鈕本身時交由各自的 click handler 處理
       if (
         target.closest(".hover-tooltip") ||
         target.closest(".grammar-tooltip") ||
@@ -120,6 +152,11 @@ const AnnotatedSentence = ({
   const spans = useMemo(
     () => buildAnnotatedSentence(originalText, rubySegments, tokens, grammarPoints),
     [originalText, rubySegments, tokens, grammarPoints]
+  );
+
+  const charTimings = useMemo(
+    () => buildCharTimingMap(originalText, syllables),
+    [originalText, syllables]
   );
 
   // 當同一單字因文法邊界被切分為相鄰片段時，標記左右相接狀態以維持底線與 hover 連貫
@@ -167,6 +204,128 @@ const AnnotatedSentence = ({
     }
     return result;
   }, [spans, viewMode]);
+
+  // 播放中以純 60fps rAF 更新 DOM CSS 變數（相依 segments 確保 LLM 回傳重建節點後即時重新抓取 DOM）
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root || !isKaraokeActive || !isPlaying || !getLiveKaraokeTimeMsRef.current) return;
+
+    const textNodes = Array.from(root.querySelectorAll<HTMLElement>("[data-k-start]"));
+
+    const applyProgressAt = (timeMs: number) => {
+      for (const el of textNodes) {
+        const start = Number(el.dataset.kStart);
+        const end = Number(el.dataset.kEnd);
+        const progress = computePieceKaraokeProgress(start, end, charTimings, timeMs);
+        if (progress < 0) continue;
+        // 0% 與 100% 之外稍微擴展區間 (-4% ~ 104%) 配合 CSS 羽化邊緣
+        const pct = progress <= 0 ? -4 : progress >= 1 ? 104 : progress * 100;
+        el.style.setProperty("--karaoke-pct", `${pct.toFixed(2)}%`);
+      }
+    };
+
+    applyProgressAt(getLiveKaraokeTimeMsRef.current());
+
+    let rafId = 0;
+    const tick = () => {
+      const getter = getLiveKaraokeTimeMsRef.current;
+      if (getter) {
+        applyProgressAt(getter());
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isKaraokeActive, isPlaying, charTimings, originalText, viewMode, showRuby, segments]);
+
+  // 暫停或手動拖拉進度條時，依靜態時間點更新卡拉 OK 進度
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root || !isKaraokeActive || isPlaying || karaokeTimeMs === undefined) return;
+
+    const textNodes = Array.from(root.querySelectorAll<HTMLElement>("[data-k-start]"));
+    for (const el of textNodes) {
+      const start = Number(el.dataset.kStart);
+      const end = Number(el.dataset.kEnd);
+      const progress = computePieceKaraokeProgress(start, end, charTimings, karaokeTimeMs);
+      if (progress < 0) continue;
+      const pct = progress <= 0 ? -4 : progress >= 1 ? 104 : progress * 100;
+      el.style.setProperty("--karaoke-pct", `${pct.toFixed(2)}%`);
+    }
+  }, [isKaraokeActive, isPlaying, karaokeTimeMs, charTimings, originalText, viewMode, showRuby, segments]);
+
+  // 校正過長或靠右邊界的文法標籤位置（不超出卡片右緣）並動態預留換行後的垂直間距
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+
+    const adjustUnderTags = () => {
+      const rootRect = root.getBoundingClientRect();
+      const tagGroups = root.querySelectorAll<HTMLElement>(".grammar-under-tags--anchored");
+
+      for (const group of tagGroups) {
+        group.style.setProperty("--tag-shift-x", "0px");
+        const rect = group.getBoundingClientRect();
+        let shiftX = 0;
+        if (rect.right > rootRect.right) {
+          shiftX = rootRect.right - rect.right;
+        }
+        if (rect.left + shiftX < rootRect.left) {
+          shiftX += rootRect.left - (rect.left + shiftX);
+        }
+        if (Math.abs(shiftX) > 0.5) {
+          group.style.setProperty("--tag-shift-x", `${Math.round(shiftX)}px`);
+        }
+      }
+
+      const runs = root.querySelectorAll<HTMLElement>(".grammar-run");
+      for (const run of runs) {
+        const groups = run.querySelectorAll<HTMLElement>(".grammar-under-tags--anchored");
+        let maxHeight = 0;
+        for (const group of groups) {
+          const h = group.getBoundingClientRect().height;
+          if (h > maxHeight) maxHeight = h;
+        }
+        if (maxHeight > 22) {
+          run.style.setProperty("--grammar-run-clearance", `${Math.ceil(maxHeight + 10)}px`);
+        } else {
+          run.style.removeProperty("--grammar-run-clearance");
+        }
+      }
+    };
+
+    adjustUnderTags();
+    window.addEventListener("resize", adjustUnderTags);
+    return () => window.removeEventListener("resize", adjustUnderTags);
+  }, [segments, originalText, viewMode, showRuby]);
+
+  // 避免展開的單字或文法說明浮卡超出視窗左右邊界被裁切
+  useLayoutEffect(() => {
+    if (hoveredGrammarIndex === null && hoveredSpanKey === null) return;
+    const root = rootRef.current;
+    if (!root) return;
+
+    const selector = hoveredGrammarIndex !== null ? ".grammar-tooltip" : ".hover-tooltip";
+    const tooltip = root.querySelector<HTMLElement>(selector);
+    if (!tooltip) return;
+
+    tooltip.style.setProperty("--tooltip-shift-x", "0px");
+    const rect = tooltip.getBoundingClientRect();
+    if (rect.width === 0) return;
+
+    const margin = 16;
+    let shiftX = 0;
+    if (rect.right > window.innerWidth - margin) {
+      shiftX = window.innerWidth - margin - rect.right;
+    }
+    if (rect.left + shiftX < margin) {
+      shiftX += margin - (rect.left + shiftX);
+    }
+    if (Math.abs(shiftX) > 0.5) {
+      tooltip.style.setProperty("--tooltip-shift-x", `${Math.round(shiftX)}px`);
+    }
+  }, [hoveredGrammarIndex, hoveredSpanKey, isMobileViewport]);
   // #endregion
 
   // #region 🌐 API Services
@@ -174,18 +333,45 @@ const AnnotatedSentence = ({
 
   // #region ⚙️ Logic / Handlers
   const renderPieces = (pieces: InlineRubyPiece[]) =>
-    pieces.map((piece, idx) =>
-      showRuby && piece.reading ? (
-        <ruby key={`${piece.text}-${idx}`}>
+    pieces.map((piece, idx) => {
+      const hasKaraoke =
+        isKaraokeActive &&
+        computePieceKaraokeProgress(piece.start, piece.end, charTimings, 0) >= 0;
+      const textNode = hasKaraoke ? (
+        <span
+          className="karaoke-text"
+          data-k-start={piece.start}
+          data-k-end={piece.end}
+        >
           {piece.text}
+        </span>
+      ) : (
+        piece.text
+      );
+
+      return showRuby && piece.reading ? (
+        <ruby key={`${piece.text}-${idx}`}>
+          {textNode}
           <rp>(</rp>
-          <rt>{piece.reading}</rt>
+          <rt>
+            {hasKaraoke ? (
+              <span
+                className="karaoke-text karaoke-text--rt"
+                data-k-start={piece.start}
+                data-k-end={piece.end}
+              >
+                {piece.reading}
+              </span>
+            ) : (
+              piece.reading
+            )}
+          </rt>
           <rp>)</rp>
         </ruby>
       ) : (
-        <span key={`${piece.text}-${idx}`}>{piece.text}</span>
-      )
-    );
+        <span key={`${piece.text}-${idx}`}>{textNode}</span>
+      );
+    });
 
   const isTouchInteraction = (): boolean => {
     if (lastPointerTypeRef.current && lastPointerTypeRef.current !== "mouse") {
@@ -249,6 +435,21 @@ const AnnotatedSentence = ({
     setHoveredTokenIndex(null);
   };
 
+  const handleTokenWrapBlur = (event: FocusEvent<HTMLSpanElement>) => {
+    if (isPinnedTooltip) return;
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      setHoveredSpanKey(null);
+      setHoveredTokenIndex(null);
+    }
+  };
+
+  const handleGrammarWrapBlur = (gIdx: number, event: FocusEvent<HTMLSpanElement>) => {
+    if (isPinnedTooltip) return;
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      setHoveredGrammarIndex((prev) => (prev === gIdx ? null : prev));
+    }
+  };
+
   const formatShortGrammarLabel = (pattern: string): string => {
     const stripped = pattern
       .replace(/[（(][^）)]*[）)]\s*$/g, "")
@@ -270,7 +471,7 @@ const AnnotatedSentence = ({
   };
 
   const renderGrammarTooltip = (point: GrammarPoint) => (
-    <span className="grammar-tooltip" role="tooltip">
+    <span className="grammar-tooltip" role="dialog" aria-label={`文法說明：${point.pattern}`}>
       <span className="grammar-tooltip__head">
         <span className="grammar-tooltip__head-main">
           <span className="grammar-tooltip__pattern">{point.pattern}</span>
@@ -351,6 +552,7 @@ const AnnotatedSentence = ({
           setHoveredTokenIndex(span.tokenIndex ?? null);
         }}
         onMouseLeave={clearHover}
+        onBlur={handleTokenWrapBlur}
       >
         <button
           type="button"
@@ -370,7 +572,11 @@ const AnnotatedSentence = ({
         </button>
 
         {hoveredToken && (
-          <span className="hover-tooltip" role="tooltip">
+          <span
+            className="hover-tooltip"
+            role="dialog"
+            aria-label={`單字說明：${hoveredToken.surface}`}
+          >
             <span className="hover-tooltip__head">
               <span className="hover-tooltip__title-group">
                 <span className="hover-tooltip__surface">{hoveredToken.surface}</span>
@@ -499,16 +705,19 @@ const AnnotatedSentence = ({
                   >
                     {renderSpanNode(span, true)}
                     {span.startingGrammarIndices.length > 0 && (() => {
+                      const isStacked = span.startingGrammarIndices.length > 1;
                       const isSingleSpanGrammar =
-                        span.startingGrammarIndices.length === 1 &&
+                        !isStacked &&
                         span.endingGrammarIndices.includes(span.startingGrammarIndices[0]);
 
                       return (
                         <span
                           className={
-                            isSingleSpanGrammar
-                              ? "grammar-under-tags grammar-under-tags--anchored grammar-under-tags--center"
-                              : "grammar-under-tags grammar-under-tags--anchored"
+                            isStacked
+                              ? "grammar-under-tags grammar-under-tags--anchored grammar-under-tags--stacked"
+                              : isSingleSpanGrammar
+                                ? "grammar-under-tags grammar-under-tags--anchored grammar-under-tags--center"
+                                : "grammar-under-tags grammar-under-tags--anchored"
                           }
                         >
                           {span.startingGrammarIndices.map((gIdx) => {
@@ -528,6 +737,7 @@ const AnnotatedSentence = ({
                                   if (isPinnedTooltip) return;
                                   setHoveredGrammarIndex((prev) => (prev === gIdx ? null : prev));
                                 }}
+                                onBlur={(event) => handleGrammarWrapBlur(gIdx, event)}
                               >
                                 <button
                                   type="button"
@@ -549,7 +759,10 @@ const AnnotatedSentence = ({
                                   {formatShortGrammarLabel(point.pattern)}
                                 </button>
 
-                                {isHovered && point.explanationZh && renderGrammarTooltip(point)}
+                                {!isMobileViewport &&
+                                  isHovered &&
+                                  point.explanationZh &&
+                                  renderGrammarTooltip(point)}
                               </span>
                             );
                           })}
@@ -569,7 +782,11 @@ const AnnotatedSentence = ({
           {grammarPoints.map((point, gIdx) => {
             const isActive = hoveredGrammarIndex === gIdx;
             return (
-              <span key={`mobile-gtag-${gIdx}`} className="grammar-mobile-chip-wrap">
+              <span
+                key={`mobile-gtag-${gIdx}`}
+                className="grammar-mobile-chip-wrap"
+                onBlur={(event) => handleGrammarWrapBlur(gIdx, event)}
+              >
                 <button
                   type="button"
                   className={
@@ -585,7 +802,10 @@ const AnnotatedSentence = ({
                 >
                   {formatShortGrammarLabel(point.pattern)}
                 </button>
-                {isActive && point.explanationZh && renderGrammarTooltip(point)}
+                {isMobileViewport &&
+                  isActive &&
+                  point.explanationZh &&
+                  renderGrammarTooltip(point)}
               </span>
             );
           })}
@@ -600,6 +820,6 @@ const AnnotatedSentence = ({
     </div>
   );
   // #endregion
-};
+});
 
 export default AnnotatedSentence;

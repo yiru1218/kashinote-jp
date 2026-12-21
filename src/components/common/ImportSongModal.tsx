@@ -1,6 +1,6 @@
 //* =========================================================================
 //* 🎯 Component: ImportSongModal
-//* 📄 Description: 新增歌曲 Modal（貼上 YouTube 連結自動抓歌名、片長與比對 LRCLIB 歌詞，時長相符時自動勾選建立後 LLM 分析）
+//* 📄 Description: 新增歌曲 Modal（貼上 YouTube 連結自動抓歌名、片長與比對逐字/LRCLIB 歌詞）
 //* =========================================================================
 
 // #region ⚛️ React Core
@@ -15,6 +15,10 @@ import { Loader2, Search, Sparkles, Upload, X } from "lucide-react";
 import { hasConfiguredApiKey } from "../../services/llmAnalysisService";
 import { searchLrcLib, type LrcLibTrack } from "../../services/lrclibService";
 import {
+  fetchLyricsPlusLyrics,
+  mergeWordTimingsIntoLines,
+} from "../../services/lyricsPlusService";
+import {
   DURATION_MATCH_TOLERANCE_SEC,
   fetchYouTubeDurationSec,
   fetchYouTubeMetadata,
@@ -23,7 +27,7 @@ import {
   rankTracksByDuration,
 } from "../../services/youtubeMetaService";
 import { useLearningStore } from "../../store/useLearningStore";
-import type { Song } from "../../types/song";
+import type { LyricLine, Song } from "../../types/song";
 import { parseLyricsInput } from "../../utils/lrcParser";
 import { extractYouTubeVideoId } from "../../utils/youtube";
 import LrcLibSearchPanel from "./LrcLibSearchPanel";
@@ -48,6 +52,7 @@ const ImportSongModal = ({ onClose, onCreate }: ImportSongModalProps) => {
   const [videoDurationSec, setVideoDurationSec] = useState<number | null>(null);
   const [autoFetchCandidates, setAutoFetchCandidates] = useState<LrcLibTrack[]>([]);
   const [showCandidates, setShowCandidates] = useState(false);
+  const [wordSyncLines, setWordSyncLines] = useState<LyricLine[] | null>(null);
   const [autoAnalyzeAfterCreate, setAutoAnalyzeAfterCreate] = useState(false);
   // #endregion
 
@@ -55,25 +60,38 @@ const ImportSongModal = ({ onClose, onCreate }: ImportSongModalProps) => {
   const llmSettings = useLearningStore((state) => state.llmSettings);
   const hasApiKey = hasConfiguredApiKey(llmSettings);
 
+  const modalRef = useRef<HTMLDivElement | null>(null);
   const lastFetchedVideoIdRef = useRef<string | null>(null);
   const fetchSeqRef = useRef(0);
+  const fetchAbortRef = useRef<AbortController | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
+    const previousFocus = document.activeElement as HTMLElement | null;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
 
+    const firstInput = modalRef.current?.querySelector<HTMLElement>("input, button");
+    firstInput?.focus();
+
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        onClose();
+        onCloseRef.current();
       }
     };
 
     document.addEventListener("keydown", handleKeyDown);
     return () => {
+      // 關閉 Modal 時作廢並中止進行中的非同步自動抓取
+      fetchSeqRef.current += 1;
+      fetchAbortRef.current?.abort();
+      fetchAbortRef.current = null;
       document.body.style.overflow = previousOverflow;
       document.removeEventListener("keydown", handleKeyDown);
+      previousFocus?.focus?.();
     };
-  }, [onClose]);
+  }, []);
   // #endregion
 
   // #region 🌐 API Services
@@ -83,20 +101,25 @@ const ImportSongModal = ({ onClose, onCreate }: ImportSongModalProps) => {
       fetchSeqRef.current = seq;
       lastFetchedVideoIdRef.current = videoId;
 
+      fetchAbortRef.current?.abort();
+      const controller = new AbortController();
+      fetchAbortRef.current = controller;
+
       setIsAutoFetching(true);
       setErrorMessage("");
-      setAutoFetchNotice("正在讀取 YouTube 曲目、片長並比對 LRCLIB 歌詞...");
+      setAutoFetchNotice("正在讀取 YouTube 曲目、片長並比對逐字卡拉 OK 與 LRCLIB 歌詞...");
       setVideoDurationSec(null);
       setAutoFetchCandidates([]);
       setShowCandidates(false);
+      setWordSyncLines(null);
       setAutoAnalyzeAfterCreate(false);
 
       try {
         const [meta, durationSec] = await Promise.all([
-          fetchYouTubeMetadata(videoId),
-          fetchYouTubeDurationSec(videoId),
+          fetchYouTubeMetadata(videoId, controller.signal),
+          fetchYouTubeDurationSec(videoId, 4500, controller.signal),
         ]);
-        if (fetchSeqRef.current !== seq) return;
+        if (fetchSeqRef.current !== seq || controller.signal.aborted) return;
 
         setTitle(meta.title);
         if (meta.artist) {
@@ -104,17 +127,39 @@ const ImportSongModal = ({ onClose, onCreate }: ImportSongModalProps) => {
         }
         setVideoDurationSec(durationSec);
 
-        // 先以「歌名 + 歌手」精準搜尋，若無結果再以「歌名」做一次 fallback 搜尋
-        let rawTracks = await searchLrcLib(meta.title, { artist: meta.artist }).catch(() => []);
-        if (fetchSeqRef.current !== seq) return;
+        // 並行向 LyricsPlus（逐字卡拉 OK）與 LRCLIB 查詢
+        const [lyricsPlusRes, initialLrcTracks] = await Promise.all([
+          fetchLyricsPlusLyrics({
+            title: meta.title,
+            artist: meta.artist,
+            durationSec,
+            signal: controller.signal,
+          }).catch(() => null),
+          searchLrcLib(meta.title, { artist: meta.artist, signal: controller.signal }).catch(
+            () => []
+          ),
+        ]);
+        if (fetchSeqRef.current !== seq || controller.signal.aborted) return;
 
+        let rawTracks = initialLrcTracks;
         if (rawTracks.length === 0 && meta.artist) {
-          rawTracks = await searchLrcLib(meta.title).catch(() => []);
-          if (fetchSeqRef.current !== seq) return;
+          rawTracks = await searchLrcLib(meta.title, { signal: controller.signal }).catch(() => []);
+          if (fetchSeqRef.current !== seq || controller.signal.aborted) return;
         }
 
         const rankedTracks = rankTracksByDuration(rawTracks, durationSec);
         setAutoFetchCandidates(rankedTracks);
+
+        // 若 LyricsPlus 查到逐字卡拉 OK 歌詞，優先帶入
+        if (lyricsPlusRes && lyricsPlusRes.type === "Word") {
+          setWordSyncLines(lyricsPlusRes.lines);
+          setRawLyrics(lyricsPlusRes.lrcText);
+          setAutoAnalyzeAfterCreate(hasApiKey);
+          setAutoFetchNotice(
+            `已帶入《${lyricsPlusRes.title || meta.title}》逐字卡拉 OK 歌詞（來源：${lyricsPlusRes.source}，共 ${lyricsPlusRes.lines.length} 句${hasApiKey ? "，已自動勾選建立後分析" : ""}）。`
+          );
+          return;
+        }
 
         if (rankedTracks.length > 0) {
           const best = rankedTracks[0];
@@ -133,7 +178,6 @@ const ImportSongModal = ({ onClose, onCreate }: ImportSongModalProps) => {
               `已帶入《${best.trackName}》${typeLabel}（影片 ${formatDurationSec(durationSec)} / 歌詞 ${formatDurationSec(best.duration)}，時長相符${hasApiKey ? "，已自動勾選建立後分析" : ""}）。`
             );
           } else if (diffSec !== null && diffSec > DURATION_MATCH_TOLERANCE_SEC) {
-            // 影片與歌詞長度相差超過 5 秒，不自動代入並展開清單供手動確認
             setRawLyrics("");
             setAutoAnalyzeAfterCreate(false);
             setShowCandidates(true);
@@ -147,14 +191,20 @@ const ImportSongModal = ({ onClose, onCreate }: ImportSongModalProps) => {
               `已帶入《${best.trackName}》（${best.artistName}）${typeLabel}，共找到 ${rankedTracks.length} 個版本。`
             );
           }
+        } else if (lyricsPlusRes && lyricsPlusRes.lines.length > 0) {
+          setRawLyrics(lyricsPlusRes.lrcText);
+          setAutoAnalyzeAfterCreate(hasApiKey);
+          setAutoFetchNotice(
+            `已從 LyricsPlus（${lyricsPlusRes.source}）帶入《${lyricsPlusRes.title || meta.title}》同步歌詞。`
+          );
         } else {
           setAutoAnalyzeAfterCreate(false);
           setAutoFetchNotice(
-            `已自動填入歌名與歌手${durationSec ? `（片長 ${formatDurationSec(durationSec)}）` : ""}，但 LRCLIB 查無現成歌詞；可手動搜尋或直接貼上歌詞。`
+            `已自動填入歌名與歌手${durationSec ? `（片長 ${formatDurationSec(durationSec)}）` : ""}，但查無現成歌詞；可手動搜尋或直接貼上歌詞。`
           );
         }
       } catch (error) {
-        if (fetchSeqRef.current !== seq) return;
+        if (fetchSeqRef.current !== seq || controller.signal.aborted) return;
         setAutoFetchNotice(
           error instanceof Error
             ? error.message
@@ -172,11 +222,13 @@ const ImportSongModal = ({ onClose, onCreate }: ImportSongModalProps) => {
   useEffect(() => {
     const trimmed = youtubeUrl.trim();
     if (!trimmed) {
+      fetchAbortRef.current?.abort();
       lastFetchedVideoIdRef.current = null;
       setAutoFetchNotice("");
       setVideoDurationSec(null);
       setAutoFetchCandidates([]);
       setShowCandidates(false);
+      setWordSyncLines(null);
       setAutoAnalyzeAfterCreate(false);
       return;
     }
@@ -203,23 +255,31 @@ const ImportSongModal = ({ onClose, onCreate }: ImportSongModalProps) => {
   };
 
   const handleFileUpload = (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+    const inputEl = event.target;
+    const file = inputEl.files?.[0];
+    // 重置 input value，允許重複選取同名檔案
+    inputEl.value = "";
     if (!file) return;
 
     const reader = new FileReader();
     reader.onload = () => {
       const content = typeof reader.result === "string" ? reader.result : "";
+      setWordSyncLines(null);
       setRawLyrics(content);
       if (!title.trim()) {
         setTitle(file.name.replace(/\.(lrc|srt|txt)$/i, ""));
       }
       setErrorMessage("");
     };
+    reader.onerror = () => {
+      setErrorMessage("讀取檔案失敗，請確認檔案未受損且為 UTF-8 文字格式。");
+    };
     reader.readAsText(file, "utf-8");
   };
 
   const handleApplyLrcTrack = (track: LrcLibTrack) => {
     const content = track.syncedLyrics ?? track.plainLyrics ?? "";
+    setWordSyncLines(null);
     setRawLyrics(content);
     if (!title.trim() && track.trackName) {
       setTitle(track.trackName);
@@ -260,6 +320,10 @@ const ImportSongModal = ({ onClose, onCreate }: ImportSongModalProps) => {
       return;
     }
 
+    const finalLines = wordSyncLines
+      ? mergeWordTimingsIntoLines(parsedLines, wordSyncLines).lines
+      : parsedLines;
+
     const now = new Date().toISOString();
     const newSong: Song = {
       id: `song-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -270,7 +334,7 @@ const ImportSongModal = ({ onClose, onCreate }: ImportSongModalProps) => {
       sourceType: "custom",
       createdAt: now,
       updatedAt: now,
-      lines: parsedLines,
+      lines: finalLines,
     };
 
     const shouldAutoAnalyze = autoAnalyzeAfterCreate && hasApiKey && parsedLines.length > 0;
@@ -295,7 +359,7 @@ const ImportSongModal = ({ onClose, onCreate }: ImportSongModalProps) => {
         }
       }}
     >
-      <div className="modal">
+      <div ref={modalRef} className="modal">
         <div className="modal__header">
           <h2 id="import-song-title" className="modal__title">
             新增歌曲
@@ -325,7 +389,7 @@ const ImportSongModal = ({ onClose, onCreate }: ImportSongModalProps) => {
                 onClick={handleManualAutoFetch}
                 disabled={isAutoFetching || !youtubeUrl.trim()}
               >
-                {isAutoFetching ? <Loader2 size={15} /> : <Sparkles size={15} />}
+                {isAutoFetching ? <Loader2 size={15} className="spin" /> : <Sparkles size={15} />}
                 <span>{isAutoFetching ? "抓取中" : "自動抓取"}</span>
               </button>
             </div>
@@ -400,6 +464,7 @@ const ImportSongModal = ({ onClose, onCreate }: ImportSongModalProps) => {
                 type="text"
                 className="input"
                 placeholder="例如：夜に駆ける"
+                maxLength={120}
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
               />
@@ -414,6 +479,7 @@ const ImportSongModal = ({ onClose, onCreate }: ImportSongModalProps) => {
                 type="text"
                 className="input"
                 placeholder="例如：YOASOBI"
+                maxLength={80}
                 value={artist}
                 onChange={(e) => setArtist(e.target.value)}
               />
@@ -460,7 +526,10 @@ const ImportSongModal = ({ onClose, onCreate }: ImportSongModalProps) => {
               className="textarea"
               placeholder={"可直接貼上日文歌詞，或 LRC 時間軸格式：\n[00:12.50] 朝の光が窓を叩いている\n[00:18.20] 言いそびれた言葉をポケットにしまった"}
               value={rawLyrics}
-              onChange={(e) => setRawLyrics(e.target.value)}
+              onChange={(e) => {
+                setWordSyncLines(null);
+                setRawLyrics(e.target.value);
+              }}
             />
             <span className="field__hint">
               若找不到現成歌詞或時間軸，也可先建立歌曲，之後再補貼歌詞並用「手動打軸」同步播放。

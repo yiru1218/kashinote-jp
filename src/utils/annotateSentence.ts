@@ -1,8 +1,15 @@
-import type { GrammarPoint, LyricToken, RubySegment } from "../types/song";
+import type { GrammarPoint, LyricSyllable, LyricToken, RubySegment } from "../types/song";
 
 export interface InlineRubyPiece {
   text: string;
   reading?: string;
+  start: number;
+  end: number;
+}
+
+export interface CharTiming {
+  startTimeMs: number;
+  endTimeMs: number;
 }
 
 export interface AnnotatedSpan {
@@ -11,17 +18,11 @@ export interface AnnotatedSpan {
   start: number;
   end: number;
   tokenIndex?: number;
-  grammarIndex?: number;
   grammarIndices: number[];
   startingGrammarIndices: number[];
   endingGrammarIndices: number[];
   rubyPieces: InlineRubyPiece[];
 }
-
-export type ActiveAnnotation =
-  | { type: "token"; index: number }
-  | { type: "grammar"; index: number }
-  | null;
 
 interface CharAnnotation {
   tokenIndex?: number;
@@ -65,7 +66,7 @@ function sliceRubyPieces(
   positionedRuby: PositionedRuby[]
 ): InlineRubyPiece[] {
   if (positionedRuby.length === 0) {
-    return [{ text: originalText.slice(start, end) }];
+    return [{ text: originalText.slice(start, end), start, end }];
   }
 
   const pieces: InlineRubyPiece[] = [];
@@ -75,9 +76,8 @@ function sliceRubyPieces(
     if (seg.end <= cursor) continue;
     if (seg.start >= end) break;
 
-    // 補上前段沒有對應 ruby segment 的純文字
     if (seg.start > cursor) {
-      pieces.push({ text: originalText.slice(cursor, seg.start) });
+      pieces.push({ text: originalText.slice(cursor, seg.start), start: cursor, end: seg.start });
     }
 
     const sliceStart = Math.max(seg.start, cursor);
@@ -86,17 +86,156 @@ function sliceRubyPieces(
 
     pieces.push({
       text: originalText.slice(sliceStart, sliceEnd),
-      // 若單字切開了一個 ruby 區塊，僅在完整覆蓋該段時保留讀音避免錯位
+      // 若標註區間切開一個 ruby 區塊，僅在完整覆蓋該段時保留讀音避免振假名錯位
       reading: isFullSegment ? seg.reading : undefined,
+      start: sliceStart,
+      end: sliceEnd,
     });
     cursor = sliceEnd;
   }
 
   if (cursor < end) {
-    pieces.push({ text: originalText.slice(cursor, end) });
+    pieces.push({ text: originalText.slice(cursor, end), start: cursor, end });
   }
 
   return pieces;
+}
+
+/**
+ * 將逐字／音節時間軸對應到 originalText 的每個字元位置
+ */
+export function buildCharTimingMap(
+  originalText: string,
+  syllables?: LyricSyllable[]
+): Array<CharTiming | null> {
+  const length = originalText.length;
+  const result: Array<CharTiming | null> = Array.from({ length }, () => null);
+  if (!syllables || syllables.length === 0 || length === 0) return result;
+
+  const lowerOriginal = originalText.toLowerCase();
+  let cursor = 0;
+
+  for (const syl of syllables) {
+    const cleanText = syl.text.trim();
+    if (!cleanText) continue;
+
+    while (cursor < length && /\s/.test(originalText[cursor])) {
+      cursor += 1;
+    }
+
+    const needle = cleanText.toLowerCase();
+    // 限制單一音節向後搜尋跨距，避免異體字失配後下一個單字元（如「の」「て」）誤跳到句尾
+    const maxLookahead = Math.min(length, cursor + Math.max(8, needle.length * 4));
+    const localFound = lowerOriginal.slice(cursor, maxLookahead).indexOf(needle);
+    const foundAt = localFound >= 0 ? cursor + localFound : -1;
+
+    if (foundAt < 0) {
+      // 若音節內含空白差異，在合理視窗內逐字掃描對應
+      const compactNeedle = needle.replace(/\s+/g, "");
+      const matchedIndices: number[] = [];
+      let scan = cursor;
+      let needlePos = 0;
+      while (scan < maxLookahead && needlePos < compactNeedle.length) {
+        if (/\s/.test(originalText[scan])) {
+          scan += 1;
+          continue;
+        }
+        if (lowerOriginal[scan] === compactNeedle[needlePos]) {
+          matchedIndices.push(scan);
+          needlePos += 1;
+        } else if (matchedIndices.length > 0) {
+          break;
+        }
+        scan += 1;
+      }
+
+      if (needlePos === compactNeedle.length && matchedIndices.length > 0) {
+        const dur = Math.max(40, syl.endTimeMs - syl.startTimeMs);
+        const count = matchedIndices.length;
+        for (let k = 0; k < count; k += 1) {
+          result[matchedIndices[k]] = {
+            startTimeMs: syl.startTimeMs + (dur * k) / count,
+            endTimeMs: syl.startTimeMs + (dur * (k + 1)) / count,
+          };
+        }
+        cursor = matchedIndices[count - 1] + 1;
+      }
+      continue;
+    }
+
+    const dur = Math.max(40, syl.endTimeMs - syl.startTimeMs);
+    const charCount = cleanText.length;
+    for (let k = 0; k < charCount; k += 1) {
+      const idx = foundAt + k;
+      if (idx < length) {
+        result[idx] = {
+          startTimeMs: syl.startTimeMs + (dur * k) / charCount,
+          endTimeMs: syl.startTimeMs + (dur * (k + 1)) / charCount,
+        };
+      }
+    }
+    cursor = foundAt + charCount;
+  }
+
+  // 向後填補句中與句尾未被音節覆蓋的空白或標點
+  let lastTiming: CharTiming | null = null;
+  for (let i = 0; i < length; i += 1) {
+    if (result[i]) {
+      lastTiming = result[i];
+    } else if (lastTiming) {
+      result[i] = {
+        startTimeMs: lastTiming.endTimeMs,
+        endTimeMs: lastTiming.endTimeMs,
+      };
+    }
+  }
+
+  // 向前填補句首未被音節覆蓋的引號或符號（如「、（、♪）
+  let firstTiming: CharTiming | null = null;
+  for (let i = 0; i < length; i += 1) {
+    if (result[i]) {
+      firstTiming = result[i];
+      break;
+    }
+  }
+  if (firstTiming) {
+    for (let i = 0; i < length && !result[i]; i += 1) {
+      result[i] = {
+        startTimeMs: firstTiming.startTimeMs,
+        endTimeMs: firstTiming.startTimeMs,
+      };
+    }
+  }
+
+  return result;
+}
+
+/**
+ * 計算片段 [start, end) 在指定播放時間點的卡拉 OK 進度（0~1；無資料時回傳 -1）
+ */
+export function computePieceKaraokeProgress(
+  start: number,
+  end: number,
+  charTimings: Array<CharTiming | null>,
+  lyricTimeMs: number
+): number {
+  let pieceStart = Number.POSITIVE_INFINITY;
+  let pieceEnd = -1;
+
+  for (let i = start; i < end; i += 1) {
+    const timing = charTimings[i];
+    if (!timing) continue;
+    if (timing.startTimeMs < pieceStart) pieceStart = timing.startTimeMs;
+    if (timing.endTimeMs > pieceEnd) pieceEnd = timing.endTimeMs;
+  }
+
+  if (pieceEnd < 0 || !Number.isFinite(pieceStart)) return -1;
+  if (lyricTimeMs <= pieceStart) return 0;
+  if (lyricTimeMs >= pieceEnd) return 1;
+
+  const span = pieceEnd - pieceStart;
+  if (span <= 0) return lyricTimeMs >= pieceStart ? 1 : 0;
+  return Math.max(0, Math.min(1, (lyricTimeMs - pieceStart) / span));
 }
 
 interface GrammarCoreInfo {
@@ -112,16 +251,13 @@ function extractGrammarCoreAnchor(pattern: string): GrammarCoreInfo | null {
   const withoutParens = pattern.replace(/[（(][^）)]*[）)]/g, "").trim();
   if (!withoutParens) return null;
 
-  // 若中間出現 波浪號（含 U+301C 〜、U+FF5E ～、U+007E ~，如 〜から〜まで），代表跨距句型，不縮短範圍
   const trimmedLeading = withoutParens.replace(/^[\u301C\uFF5E~・…]+/, "").trim();
   if (/[\u301C\uFF5E~]/.test(trimmedLeading)) return null;
 
-  // 若包含「＋」或「+」（如 名詞＋で、動詞未然形＋んで），標記需往前包含緊鄰的前置單字
   const hasConnector = /[＋+]/.test(trimmedLeading);
   const parts = trimmedLeading.split(/[＋+]/).map((s) => s.trim()).filter(Boolean);
   const tail = parts[parts.length - 1] ?? trimmedLeading;
 
-  // 只接受包含平假名／片假名／漢字的實際日文詞，排除純中文術語（如「命令形」）
   if (!/[ぁ-ゖァ-ヺー]/.test(tail)) return null;
   return {
     anchor: tail,
@@ -132,11 +268,12 @@ function extractGrammarCoreAnchor(pattern: string): GrammarCoreInfo | null {
 function expandToPrecedingToken(
   start: number,
   minBound: number,
+  originalText: string,
   charMarks: CharAnnotation[]
 ): number {
   let cursor = start - 1;
-  // 略過空白
-  while (cursor >= minBound && charMarks[cursor]?.tokenIndex === undefined && cursor > start - 2) {
+  // 僅跳過緊鄰的空白字元
+  while (cursor >= minBound && /\s/.test(originalText[cursor])) {
     cursor -= 1;
   }
   if (cursor < minBound) return start;
@@ -150,7 +287,11 @@ function expandToPrecedingToken(
     return tokenStart;
   }
 
-  return Math.max(minBound, start - 2);
+  // 若無對應 token，退回緊鄰的前一個完整 Unicode code point 邊界
+  const prevChars = Array.from(originalText.slice(minBound, cursor + 1));
+  if (prevChars.length === 0) return start;
+  const fallbackChars = prevChars.slice(-Math.min(2, prevChars.length)).join("");
+  return Math.max(minBound, cursor + 1 - fallbackChars.length);
 }
 
 const COLLOQUIAL_CONTRACTIONS: ReadonlyArray<readonly [string, string]> = [
@@ -171,7 +312,6 @@ function matchExactOrStem(
     return { offset: exactOffset, length: candidate.length };
   }
 
-  // 處理動詞／形容詞辭書形在句中產生活用變化（例如「に暮れる」→「に暮れた」、「になる」→「になった」、「てく」→「てった」）
   if (candidate.length >= 2 && /[るうくぐすつぬぶむい]$/.test(candidate)) {
     const stem = candidate.slice(0, -1);
     if (stem.length >= 2 || (stem.length === 1 && /[てでとど]/.test(stem))) {
@@ -192,7 +332,6 @@ function findAnchorOffsetInExample(
   const direct = matchExactOrStem(rawExample, anchor);
   if (direct) return direct;
 
-  // 處理日文常見口語縮約（ている→てる、ていく→てく、ておく→とく、てしまう→ちゃう 等）
   for (const [fullPrefix, shortPrefix] of COLLOQUIAL_CONTRACTIONS) {
     if (anchor.startsWith(fullPrefix)) {
       const contracted = shortPrefix + anchor.slice(fullPrefix.length);
@@ -215,14 +354,13 @@ function resolveGrammarRange(
   if (rawExample) {
     const found = originalText.indexOf(rawExample);
     if (found >= 0) {
-      // 只要能在 exampleInLine 內精準定位核心文法詞（如「まで」「のか」「で」「に暮れた」），就收斂到最精準的位置
       if (coreInfo && rawExample.length > coreInfo.anchor.length) {
         const matched = findAnchorOffsetInExample(rawExample, coreInfo.anchor);
         if (matched) {
           let anchorStart = found + matched.offset;
           const anchorEnd = anchorStart + matched.length;
           if (coreInfo.needsPrecedingWord) {
-            anchorStart = expandToPrecedingToken(anchorStart, found, charMarks);
+            anchorStart = expandToPrecedingToken(anchorStart, found, originalText, charMarks);
           }
           return { start: anchorStart, end: anchorEnd };
         }
@@ -235,7 +373,7 @@ function resolveGrammarRange(
     const foundCore = originalText.indexOf(coreInfo.anchor);
     if (foundCore >= 0) {
       const start = coreInfo.needsPrecedingWord
-        ? expandToPrecedingToken(foundCore, 0, charMarks)
+        ? expandToPrecedingToken(foundCore, 0, originalText, charMarks)
         : foundCore;
       return { start, end: foundCore + coreInfo.anchor.length };
     }
@@ -258,11 +396,11 @@ export function buildAnnotatedSentence(
 
   const charMarks: CharAnnotation[] = Array.from({ length }, () => ({ grammarIndices: [] }));
 
-  // 先標記單字（較長的詞優先，避免短詞覆蓋長詞）
+  // 優先沿原句語序配對，保留較長詞先定位以避免短詞搶佔長詞內部片段
   const tokenCandidates = tokens
     .map((token, index) => ({ text: token.surface?.trim() ?? "", index }))
     .filter((item) => item.text.length > 0)
-    .sort((a, b) => b.text.length - a.text.length);
+    .sort((a, b) => b.text.length - a.text.length || a.index - b.index);
 
   for (const candidate of tokenCandidates) {
     let searchFrom = 0;
@@ -281,7 +419,7 @@ export function buildAnnotatedSentence(
     }
   }
 
-  // 再標記文法重點對應的句中片段（允許與單字以及其他文法重疊）
+  // 標記文法重點對應的句中片段（允許與單字以及其他文法重疊）
   const grammarStartPositions = new Map<number, number>();
   const grammarEndPositions = new Map<number, number>();
   for (let index = 0; index < grammarPoints.length; index += 1) {
@@ -331,7 +469,6 @@ export function buildAnnotatedSentence(
       start,
       end,
       tokenIndex: base.tokenIndex,
-      grammarIndex: base.grammarIndices[0],
       grammarIndices: [...base.grammarIndices],
       startingGrammarIndices,
       endingGrammarIndices,

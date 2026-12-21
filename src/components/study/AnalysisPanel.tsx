@@ -4,10 +4,11 @@
 //* =========================================================================
 
 // #region ⚛️ React Core
+import { memo, useCallback, useMemo } from "react";
 // #endregion
 
 // #region 📦 Third-party
-import { ChevronLeft, ChevronRight, Play, Repeat1, Sparkles } from "lucide-react";
+import { ChevronLeft, ChevronRight, Pause, Play, Repeat1, Sparkles } from "lucide-react";
 // #endregion
 
 // #region 🏠 Local Assets & Components
@@ -29,7 +30,11 @@ interface AnalysisPanelProps {
   hasApiKey: boolean;
   isPlaying?: boolean;
   isLoopLine?: boolean;
+  isInspecting?: boolean;
+  isPausedByInspect?: boolean;
   playingLine?: LyricLine | null;
+  settledTimeMs?: number;
+  getLiveTimeMs?: () => number;
   syncOffsetMs?: number;
   onPrevLine?: () => void;
   onNextLine?: () => void;
@@ -48,7 +53,7 @@ interface AnalysisPanelProps {
   onOpenSettings: () => void;
 }
 
-const AnalysisPanel = ({
+const AnalysisPanel = memo(({
   songId,
   songTitle,
   line,
@@ -61,7 +66,11 @@ const AnalysisPanel = ({
   hasApiKey,
   isPlaying = false,
   isLoopLine = false,
+  isInspecting = false,
+  isPausedByInspect = false,
   playingLine = null,
+  settledTimeMs = 0,
+  getLiveTimeMs,
   syncOffsetMs = 0,
   onPrevLine,
   onNextLine,
@@ -77,16 +86,45 @@ const AnalysisPanel = ({
   // #endregion
 
   // #region 🎣 Hooks
+  const savedVocabIdSet = useMemo(
+    () => new Set(savedVocab.map((item) => item.id)),
+    [savedVocab]
+  );
+
+  const isVocabSaved = useCallback(
+    (token: LyricToken): boolean => {
+      const key = `${token.baseForm || token.surface}::${token.reading}`;
+      return savedVocabIdSet.has(key);
+    },
+    [savedVocabIdSet]
+  );
+
+  const isCurrentPlayingLine = Boolean(line && playingLine && line.id === playingLine.id);
+  // 僅在目前演唱句（或因檢視該句而自動暫停時）套用卡拉 OK 著色，避免瀏覽其他句 hover 單字時整句閃紅
+  const canRunKaraoke = Boolean(
+    line?.syllables &&
+      line.syllables.length > 0 &&
+      (isCurrentPlayingLine || (isPausedByInspect && isInspecting))
+  );
+
+  const getLiveKaraokeTimeMs = useMemo(() => {
+    if (!canRunKaraoke || !getLiveTimeMs) return undefined;
+    return () => getLiveTimeMs() - syncOffsetMs + 300;
+  }, [canRunKaraoke, getLiveTimeMs, syncOffsetMs]);
+
+  const handleToggleTokenVocab = useCallback(
+    (token: LyricToken) => {
+      if (!line) return;
+      onToggleVocab(token, songTitle, line.originalText, songId, line.id);
+    },
+    [onToggleVocab, songTitle, line, songId]
+  );
   // #endregion
 
   // #region 🌐 API Services
   // #endregion
 
   // #region ⚙️ Logic / Handlers
-  const isVocabSaved = (token: LyricToken): boolean => {
-    const key = `${token.baseForm || token.surface}::${token.reading}`;
-    return savedVocab.some((item) => item.id === key);
-  };
   // #endregion
 
   // #region 🎨 Render UI
@@ -103,7 +141,6 @@ const AnalysisPanel = ({
     );
   }
 
-  const isCurrentPlayingLine = Boolean(line && playingLine && line.id === playingLine.id);
   const hasFooterBlock = Boolean(analysisError || isAnalyzing || !line.analyzed);
 
   return (
@@ -145,13 +182,20 @@ const AnalysisPanel = ({
             )}
             {!line.analyzed && <span className="tag tag--out">尚未分析</span>}
             {isCurrentPlayingLine && (
-              <span className="tag tag--accent-soft">
-                <span
-                  className={isPlaying ? "live-dot live-dot--playing" : "live-dot"}
-                  aria-hidden="true"
-                />
-                <span>{isPlaying ? "演唱中" : "目前時間句"}</span>
-              </span>
+              isPausedByInspect && !isPlaying ? (
+                <span className="tag tag--inspect-pause" role="status">
+                  <Pause size={11} />
+                  <span>檢視暫停・移開繼續</span>
+                </span>
+              ) : (
+                <span className="tag tag--accent-soft">
+                  <span
+                    className={isPlaying ? "live-dot live-dot--playing" : "live-dot"}
+                    aria-hidden="true"
+                  />
+                  <span>{isPlaying ? "演唱中" : "目前時間句"}</span>
+                </span>
+              )
             )}
           </div>
 
@@ -202,12 +246,14 @@ const AnalysisPanel = ({
           rubySegments={line.rubySegments}
           tokens={line.tokens}
           grammarPoints={line.grammarPoints}
+          syllables={line.syllables}
+          isPlaying={isPlaying}
+          karaokeTimeMs={canRunKaraoke ? settledTimeMs - syncOffsetMs + 300 : undefined}
+          getLiveKaraokeTimeMs={getLiveKaraokeTimeMs}
           showRuby={displayOptions.showRuby}
           isTokenSaved={isVocabSaved}
           onInspectingChange={onInspectingChange}
-          onToggleVocab={(token) =>
-            onToggleVocab(token, songTitle, line.originalText, songId, line.id)
-          }
+          onToggleVocab={handleToggleTokenVocab}
         />
       </div>
 
@@ -248,6 +294,6 @@ const AnalysisPanel = ({
     </aside>
   );
   // #endregion
-};
+});
 
 export default AnalysisPanel;

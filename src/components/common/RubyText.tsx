@@ -4,6 +4,7 @@
 //* =========================================================================
 
 // #region ⚛️ React Core
+import { memo } from "react";
 // #endregion
 
 // #region 📦 Third-party
@@ -19,7 +20,7 @@ interface RubyTextProps {
   showRuby: boolean;
 }
 
-const RubyText = ({ text, segments, showRuby }: RubyTextProps) => {
+const RubyText = memo(({ text, segments, showRuby }: RubyTextProps) => {
   // #region 💾 Local State
   // #endregion
 
@@ -55,6 +56,6 @@ const RubyText = ({ text, segments, showRuby }: RubyTextProps) => {
     </span>
   );
   // #endregion
-};
+});
 
 export default RubyText;

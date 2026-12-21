@@ -4,11 +4,26 @@
 //* =========================================================================
 
 // #region ⚛️ React Core
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 // #endregion
 
 // #region 📦 Third-party
-import { BookText, CheckCircle2, ChevronDown, Clock, Disc3, Loader2, Pause, Play, Plus, Search, Sparkles, Upload, Video, VideoOff, Volume2, VolumeX, X } from "lucide-react";
+import {
+  BookText,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Clock,
+  Disc3,
+  Loader2,
+  Mic2,
+  Pencil,
+  Plus,
+  Search,
+  Sparkles,
+  Upload,
+  X,
+} from "lucide-react";
 // #endregion
 
 // #region 🏠 Local Assets & Components
@@ -19,14 +34,74 @@ import {
   hasConfiguredApiKey,
 } from "../../services/llmAnalysisService";
 import type { LrcLibTrack } from "../../services/lrclibService";
-import { useLearningStore } from "../../store/useLearningStore";
+import {
+  fetchLyricsPlusLyrics,
+  mergeWordTimingsIntoLines,
+} from "../../services/lyricsPlusService";
+import { useLearningStore, type LineTimingPatch } from "../../store/useLearningStore";
+import type { LyricLine } from "../../types/song";
 import { parseLyricsInput } from "../../utils/lrcParser";
 import { extractYouTubeVideoId, formatTimeMs } from "../../utils/youtube";
 import LrcLibSearchPanel from "../common/LrcLibSearchPanel";
-import RubyText from "../common/RubyText";
 import AnalysisPanel from "./AnalysisPanel";
+import LyricRow from "./LyricRow";
+import PlayerDeck from "./PlayerDeck";
 import SongMoodCard from "./SongMoodCard";
 // #endregion
+
+// 提前換句以抵銷 YouTube 時間回報延遲，讓每句首字在起音瞬間就能亮起；且不搶佔前一句的演唱時間
+const TIGHT_GAP_THRESHOLD_MS = 600;
+const TIGHT_SWITCH_LEAD_MS = 250;
+const NORMAL_SWITCH_LEAD_MS = 260;
+
+function resolvePlayingLineId(
+  lines: LyricLine[],
+  currentTimeMs: number,
+  syncOffsetMs: number
+): string | null {
+  let currentId: string | null = null;
+  let prevEndMs: number | undefined;
+
+  for (const line of lines) {
+    if (line.startTimeMs === undefined) continue;
+    const isTightTransition =
+      prevEndMs !== undefined && line.startTimeMs - prevEndMs <= TIGHT_GAP_THRESHOLD_MS;
+    const leadMs = isTightTransition ? TIGHT_SWITCH_LEAD_MS : NORMAL_SWITCH_LEAD_MS;
+    const earliestAllowedMs = !isTightTransition && prevEndMs !== undefined ? prevEndMs : 0;
+    const rawSwitchMs = Math.max(earliestAllowedMs, line.startTimeMs - leadMs);
+    const switchTimeMs = Math.max(0, rawSwitchMs + syncOffsetMs);
+
+    if (switchTimeMs <= currentTimeMs) {
+      currentId = line.id;
+    }
+    prevEndMs = line.endTimeMs;
+  }
+
+  return currentId;
+}
+
+interface SyncStampButtonProps {
+  subscribeTime: (listener: (timeMs: number) => void) => () => void;
+  getSnapshotTimeMs: () => number;
+  onStamp: () => void;
+}
+
+const SyncStampButton = ({
+  subscribeTime,
+  getSnapshotTimeMs,
+  onStamp,
+}: SyncStampButtonProps) => {
+  const currentTimeMs = useSyncExternalStore(
+    subscribeTime,
+    getSnapshotTimeMs,
+    getSnapshotTimeMs
+  );
+  return (
+    <button type="button" className="btn btn--primary sync-banner__btn" onClick={onStamp}>
+      記錄目前時間 ({formatTimeMs(currentTimeMs)})
+    </button>
+  );
+};
 
 interface StudyWorkbenchProps {
   onOpenImportModal: () => void;
@@ -37,8 +112,11 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
   const [isSyncMode, setIsSyncMode] = useState(false);
   const [isLoopLine, setIsLoopLine] = useState(false);
   const [isInspectingAnnotation, setIsInspectingAnnotation] = useState(false);
+  const [isPausedByInspect, setIsPausedByInspect] = useState(false);
   const [isMoodDrawerOpen, setIsMoodDrawerOpen] = useState(false);
   const [isVideoCollapsed, setIsVideoCollapsed] = useState(false);
+  const [isFetchingWordSync, setIsFetchingWordSync] = useState(false);
+  const [playingLineId, setPlayingLineId] = useState<string | null>(null);
   const [analysisNotice, setAnalysisNotice] = useState("");
   const [analysisError, setAnalysisError] = useState("");
   const [moodError, setMoodError] = useState("");
@@ -46,18 +124,27 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
   const [quickYoutubeUrl, setQuickYoutubeUrl] = useState("");
   const [youtubeError, setYoutubeError] = useState("");
   const [showQuickLrcSearch, setShowQuickLrcSearch] = useState(false);
+  const [isEditingMeta, setIsEditingMeta] = useState(false);
+  const [editTitle, setEditTitle] = useState("");
+  const [editArtist, setEditArtist] = useState("");
   // #endregion
 
   // #region 🎣 Hooks
-  const songs = useLearningStore((state) => state.songs);
-  const activeSongId = useLearningStore((state) => state.activeSongId);
+  const song = useLearningStore(
+    (state) => state.songs.find((item) => item.id === state.activeSongId) ?? state.songs[0] ?? null
+  );
+  const songId = song?.id ?? "";
   const selectedLineId = useLearningStore((state) => state.selectedLineId);
   const savedVocab = useLearningStore((state) => state.savedVocab);
   const llmSettings = useLearningStore((state) => state.llmSettings);
   const displayOptions = useLearningStore((state) => state.displayOptions);
   const pendingAutoAnalyzeSongId = useLearningStore((state) => state.pendingAutoAnalyzeSongId);
-  const analyzingSongs = useLearningStore((state) => state.analyzingSongs);
-  const generatingMoodSongs = useLearningStore((state) => state.generatingMoodSongs);
+  const analysisProgressState = useLearningStore((state) =>
+    songId ? state.analyzingSongs[songId] ?? null : null
+  );
+  const isGeneratingMood = useLearningStore((state) =>
+    songId ? Boolean(state.generatingMoodSongs[songId]) : false
+  );
 
   const setActiveView = useLearningStore((state) => state.setActiveView);
   const setPendingAutoAnalyzeSongId = useLearningStore(
@@ -66,7 +153,10 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
   const setSongAnalyzingProgress = useLearningStore((state) => state.setSongAnalyzingProgress);
   const setSongGeneratingMood = useLearningStore((state) => state.setSongGeneratingMood);
   const setSelectedLineId = useLearningStore((state) => state.setSelectedLineId);
+  const updateSongMeta = useLearningStore((state) => state.updateSongMeta);
   const updateSongLines = useLearningStore((state) => state.updateSongLines);
+  const mergeSongAnalysis = useLearningStore((state) => state.mergeSongAnalysis);
+  const mergeSongTimings = useLearningStore((state) => state.mergeSongTimings);
   const updateSongMoodGuide = useLearningStore((state) => state.updateSongMoodGuide);
   const updateSongYouTube = useLearningStore((state) => state.updateSongYouTube);
   const updateLineTimestamp = useLearningStore((state) => state.updateLineTimestamp);
@@ -75,79 +165,62 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
   const toggleVocab = useLearningStore((state) => state.toggleVocab);
   const toggleDisplayOption = useLearningStore((state) => state.toggleDisplayOption);
 
-  const song = useMemo(
-    () => songs.find((item) => item.id === activeSongId) ?? songs[0] ?? null,
-    [songs, activeSongId]
-  );
-
-  const analysisProgressState = song ? analyzingSongs[song.id] ?? null : null;
   const isAnalyzing = analysisProgressState !== null;
-  const isGeneratingMood = song ? Boolean(generatingMoodSongs[song.id]) : false;
   const analysisProgress = analysisProgressState
     ? `${analysisProgressState.done} / ${analysisProgressState.total}`
     : "";
+
+  const isMountedRef = useRef(true);
+  const activeSongIdRef = useRef(songId);
+  activeSongIdRef.current = songId;
   const autoMoodAttemptedRef = useRef<Set<string>>(new Set());
+  const noticeTimerRef = useRef<number | null>(null);
+  const spotlightRef = useRef<HTMLDivElement | null>(null);
+  const pausedByInspectRef = useRef(false);
+  const playingLineIdRef = useRef<string | null>(null);
+  const wordSyncAbortRef = useRef<AbortController | null>(null);
 
   const {
     containerRef,
     isReady,
     isPlaying,
-    currentTimeMs,
+    settledTimeMs,
     durationMs,
     playbackRate,
     isMuted,
+    playerError,
+    subscribeTime,
+    getSnapshotTimeMs,
     seekTo,
     togglePlay,
+    play,
     pause,
     setPlaybackRate,
     toggleMute,
     getExactCurrentTimeMs,
+    getInterpolatedTimeMs,
   } = useYouTubePlayer(song?.youtubeVideoId);
 
-  // 全曲統一基準延後 0.2 秒
-  const BASE_LYRIC_SYNC_OFFSET_MS = 200;
   const syncOffsetMs = song?.syncOffsetMs ?? 0;
-  const effectiveSyncOffsetMs = BASE_LYRIC_SYNC_OFFSET_MS + syncOffsetMs;
 
-  const getAdjustedTimeMs = (rawTimeMs: number): number =>
-    Math.max(0, rawTimeMs + effectiveSyncOffsetMs);
+  const getAdjustedTimeMs = useCallback(
+    (rawTimeMs: number): number => Math.max(0, rawTimeMs + syncOffsetMs),
+    [syncOffsetMs]
+  );
 
-  const playingLine = useMemo(() => {
-    if (!song) return null;
-    const syncedLines = song.lines.filter((line) => line.startTimeMs !== undefined);
-    if (syncedLines.length === 0) return null;
-
-    let current = null;
+  // 一次掃描計算統計數據，避免渲染期重複 3 次 filter
+  const { syncedCount, wordSyncedCount, analyzedCount } = useMemo(() => {
+    if (!song) return { syncedCount: 0, wordSyncedCount: 0, analyzedCount: 0 };
+    let synced = 0;
+    let wordSynced = 0;
+    let analyzed = 0;
     for (const line of song.lines) {
-      if (
-        line.startTimeMs !== undefined &&
-        Math.max(0, line.startTimeMs + effectiveSyncOffsetMs) <= currentTimeMs
-      ) {
-        current = line;
-      }
+      if (line.startTimeMs !== undefined) synced += 1;
+      if (Array.isArray(line.syllables) && line.syllables.length > 0) wordSynced += 1;
+      if (line.analyzed) analyzed += 1;
     }
-    return current;
-  }, [song, currentTimeMs, effectiveSyncOffsetMs]);
-
-  const playingLineId = playingLine?.id ?? null;
-
-  const noticeTimerRef = useRef<number | null>(null);
-  const spotlightRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    setIsLoopLine(false);
-    setIsInspectingAnnotation(false);
-    setIsMoodDrawerOpen(false);
-    setAnalysisNotice("");
-  }, [song?.id]);
-
-  useEffect(() => {
-    return () => {
-      if (noticeTimerRef.current !== null) {
-        window.clearTimeout(noticeTimerRef.current);
-      }
-    };
-  }, []);
+    return { syncedCount: synced, wordSyncedCount: wordSynced, analyzedCount: analyzed };
+  }, [song]);
 
   const selectedLineIndex = useMemo(() => {
     if (!song || song.lines.length === 0) return -1;
@@ -160,20 +233,159 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
     return song.lines[selectedLineIndex] ?? null;
   }, [song, selectedLineIndex]);
 
+  const playingLine = useMemo(() => {
+    if (!song || !playingLineId) return null;
+    return song.lines.find((line) => line.id === playingLineId) ?? null;
+  }, [song, playingLineId]);
+
+  // 優先採用該句本身的 endTimeMs（若有），避免兩句之間有長間奏時循環拉過整段間奏
   const loopEndMs = useMemo(() => {
     if (!song || selectedLineIndex < 0 || selectedLine?.startTimeMs === undefined) return null;
-    const selectedAdjustedMs = Math.max(0, selectedLine.startTimeMs + effectiveSyncOffsetMs);
+    const selectedAdjustedMs = Math.max(0, selectedLine.startTimeMs + syncOffsetMs);
+
+    let nextAdjustedMs: number | null = null;
     for (let i = selectedLineIndex + 1; i < song.lines.length; i += 1) {
       const nextTime = song.lines[i].startTimeMs;
       if (nextTime !== undefined) {
-        const nextAdjustedMs = Math.max(0, nextTime + effectiveSyncOffsetMs);
-        if (nextAdjustedMs > selectedAdjustedMs) {
-          return nextAdjustedMs;
+        const candidate = Math.max(0, nextTime + syncOffsetMs);
+        if (candidate > selectedAdjustedMs) {
+          nextAdjustedMs = candidate;
+          break;
         }
       }
     }
-    return selectedAdjustedMs + 8000;
-  }, [song, selectedLineIndex, selectedLine, effectiveSyncOffsetMs]);
+
+    if (
+      selectedLine.endTimeMs !== undefined &&
+      selectedLine.endTimeMs > selectedLine.startTimeMs
+    ) {
+      const endAdjustedMs = Math.max(selectedAdjustedMs + 300, selectedLine.endTimeMs + syncOffsetMs);
+      return nextAdjustedMs !== null ? Math.min(endAdjustedMs, nextAdjustedMs) : endAdjustedMs;
+    }
+
+    return nextAdjustedMs ?? selectedAdjustedMs + 8000;
+  }, [song, selectedLineIndex, selectedLine, syncOffsetMs]);
+
+  // 切歌時完整重置所有曲目相關的暫態 UI 狀態並中止前曲逐字抓取
+  useEffect(() => {
+    wordSyncAbortRef.current?.abort();
+    wordSyncAbortRef.current = null;
+    setIsFetchingWordSync(false);
+    setIsSyncMode(false);
+    setIsLoopLine(false);
+    setIsInspectingAnnotation(false);
+    setIsPausedByInspect(false);
+    pausedByInspectRef.current = false;
+    setIsMoodDrawerOpen(false);
+    setAnalysisNotice("");
+    setAnalysisError("");
+    setMoodError("");
+    setYoutubeError("");
+    setQuickLyrics("");
+    setQuickYoutubeUrl("");
+    setShowQuickLrcSearch(false);
+    setIsEditingMeta(false);
+    playingLineIdRef.current = null;
+    setPlayingLineId(null);
+  }, [songId]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      wordSyncAbortRef.current?.abort();
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  // 若切換到無時間軸的歌詞句，自動解除單句循環避免狀態卡死
+  useEffect(() => {
+    if (isLoopLine && selectedLine?.startTimeMs === undefined) {
+      setIsLoopLine(false);
+    }
+  }, [isLoopLine, selectedLine?.startTimeMs]);
+
+  // 以 ref 封裝高頻時間檢查所需參數，透過外部訂閱僅在「換句／循環／檢視暫停」時觸發 React 更新
+  const playbackWatchRef = useRef({
+    lines: song?.lines ?? [],
+    syncOffsetMs,
+    isPlaying,
+    isReady,
+    hasVideo: Boolean(song?.youtubeVideoId),
+    isLoopLine,
+    isInspectingAnnotation,
+    isSyncMode,
+    selectedLineStartMs: selectedLine?.startTimeMs,
+    loopEndMs,
+  });
+  playbackWatchRef.current = {
+    lines: song?.lines ?? [],
+    syncOffsetMs,
+    isPlaying,
+    isReady,
+    hasVideo: Boolean(song?.youtubeVideoId),
+    isLoopLine,
+    isInspectingAnnotation,
+    isSyncMode,
+    selectedLineStartMs: selectedLine?.startTimeMs,
+    loopEndMs,
+  };
+
+  useEffect(() => {
+    const handleTimeUpdate = (timeMs: number) => {
+      const ctx = playbackWatchRef.current;
+      const nextId = resolvePlayingLineId(ctx.lines, timeMs, ctx.syncOffsetMs);
+      if (nextId !== playingLineIdRef.current) {
+        playingLineIdRef.current = nextId;
+        setPlayingLineId(nextId);
+      }
+
+      if (
+        !ctx.isPlaying ||
+        ctx.isSyncMode ||
+        !ctx.hasVideo ||
+        !ctx.isReady ||
+        ctx.selectedLineStartMs === undefined ||
+        ctx.loopEndMs === null
+      ) {
+        return;
+      }
+
+      const selectedAdjustedMs = Math.max(0, ctx.selectedLineStartMs + ctx.syncOffsetMs);
+
+      if (ctx.isLoopLine && timeMs >= ctx.loopEndMs - 50) {
+        seekTo(selectedAdjustedMs);
+        return;
+      }
+
+      // 檢視單字或文法時，確認播放時間在該句範圍內、抵達句尾且尚未觸發暫停才自動暫停
+      if (
+        ctx.isInspectingAnnotation &&
+        !ctx.isLoopLine &&
+        !pausedByInspectRef.current &&
+        timeMs >= selectedAdjustedMs &&
+        timeMs >= ctx.loopEndMs - 50
+      ) {
+        pausedByInspectRef.current = true;
+        setIsPausedByInspect(true);
+        pause();
+      }
+    };
+
+    handleTimeUpdate(getSnapshotTimeMs());
+    return subscribeTime(handleTimeUpdate);
+  }, [subscribeTime, getSnapshotTimeMs, seekTo, pause]);
+
+  // 當歌詞時間軸或偏移量變更時，立即重新同步目前對應句
+  useEffect(() => {
+    const nextId = resolvePlayingLineId(song?.lines ?? [], getSnapshotTimeMs(), syncOffsetMs);
+    if (nextId !== playingLineIdRef.current) {
+      playingLineIdRef.current = nextId;
+      setPlayingLineId(nextId);
+    }
+  }, [song?.lines, syncOffsetMs, getSnapshotTimeMs]);
 
   useEffect(() => {
     if (playingLineId && isPlaying && !isSyncMode && !isLoopLine && !isInspectingAnnotation) {
@@ -181,80 +393,255 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
     }
   }, [playingLineId, isPlaying, isSyncMode, isLoopLine, isInspectingAnnotation, setSelectedLineId]);
 
+  // 移開單字／文法（結束檢視）時，若是因檢視而被自動暫停，延遲 120ms 後恢復播放
   useEffect(() => {
-    if (
-      !isLoopLine ||
-      !isPlaying ||
-      isSyncMode ||
-      !song?.youtubeVideoId ||
-      !isReady ||
-      selectedLine?.startTimeMs === undefined ||
-      loopEndMs === null
-    ) {
-      return;
-    }
+    if (isInspectingAnnotation) return;
+    if (!pausedByInspectRef.current) return;
 
-    if (currentTimeMs >= loopEndMs - 50) {
-      seekTo(Math.max(0, selectedLine.startTimeMs + effectiveSyncOffsetMs));
-    }
-  }, [
-    isLoopLine,
-    isPlaying,
-    isSyncMode,
-    song?.youtubeVideoId,
-    isReady,
-    selectedLine,
-    loopEndMs,
-    currentTimeMs,
-    effectiveSyncOffsetMs,
-    seekTo,
-  ]);
+    const resumeTimer = window.setTimeout(() => {
+      if (!pausedByInspectRef.current) return;
+      pausedByInspectRef.current = false;
+      setIsPausedByInspect(false);
+      if (!isSyncMode && song?.youtubeVideoId && isReady) {
+        play();
+      }
+    }, 120);
 
-  // 檢視單字或文法時，等目前這句唱完後自動暫停播放（單句循環模式除外）
+    return () => window.clearTimeout(resumeTimer);
+  }, [isInspectingAnnotation, isSyncMode, song?.youtubeVideoId, isReady, play]);
+
+  const prevIsPlayingRef = useRef(isPlaying);
   useEffect(() => {
-    if (
-      !isInspectingAnnotation ||
-      isLoopLine ||
-      !isPlaying ||
-      isSyncMode ||
-      !song?.youtubeVideoId ||
-      !isReady ||
-      selectedLine?.startTimeMs === undefined ||
-      loopEndMs === null
-    ) {
-      return;
+    const wasPlaying = prevIsPlayingRef.current;
+    prevIsPlayingRef.current = isPlaying;
+    if (!wasPlaying && isPlaying && isPausedByInspect) {
+      pausedByInspectRef.current = false;
+      setIsPausedByInspect(false);
     }
+  }, [isPlaying, isPausedByInspect]);
 
-    if (currentTimeMs >= loopEndMs - 50) {
-      pause();
+  const showAnalysisNotice = useCallback((message: string, forSongId?: string) => {
+    if (!isMountedRef.current) return;
+    if (forSongId && activeSongIdRef.current !== forSongId) return;
+
+    setAnalysisNotice(message);
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
     }
-  }, [
-    isInspectingAnnotation,
-    isLoopLine,
-    isPlaying,
-    isSyncMode,
-    song?.youtubeVideoId,
-    isReady,
-    selectedLine,
-    loopEndMs,
-    currentTimeMs,
-    pause,
-  ]);
+    noticeTimerRef.current = window.setTimeout(() => {
+      if (isMountedRef.current) {
+        setAnalysisNotice("");
+      }
+      noticeTimerRef.current = null;
+    }, 4500);
+  }, []);
 
+  // #region 🌐 API Services
+  const runGenerateMoodGuide = useCallback(
+    async (
+      targetSongId: string,
+      songTitle: string,
+      songArtist: string,
+      linesToAnalyze: LyricLine[]
+    ) => {
+      if (linesToAnalyze.length === 0) return;
+      if (!hasConfiguredApiKey(llmSettings)) {
+        if (activeSongIdRef.current === targetSongId) {
+          setMoodError("尚未設定 LLM API Key，請先至「設定」頁面填入。");
+        }
+        return;
+      }
+
+      if (activeSongIdRef.current === targetSongId) {
+        setMoodError("");
+      }
+      setSongGeneratingMood(targetSongId, true);
+      try {
+        const guide = await analyzeSongMoodGuide(
+          songTitle,
+          songArtist,
+          linesToAnalyze,
+          llmSettings
+        );
+        updateSongMoodGuide(targetSongId, guide);
+        showAnalysisNotice("曲目意境導讀已生成，可點上方「意境導讀」展開檢視！", targetSongId);
+      } catch (error) {
+        if (isMountedRef.current && activeSongIdRef.current === targetSongId) {
+          setMoodError(error instanceof Error ? error.message : "生成意境導讀時發生未知錯誤。");
+        }
+      } finally {
+        setSongGeneratingMood(targetSongId, false);
+      }
+    },
+    [llmSettings, setSongGeneratingMood, updateSongMoodGuide, showAnalysisNotice]
+  );
+
+  const handleAnalyzeSong = useCallback(
+    async (forceRefresh = false) => {
+      if (!song || song.lines.length === 0) return;
+      if (!hasConfiguredApiKey(llmSettings)) {
+        setAnalysisError("尚未設定 LLM API Key，請先至「設定」頁面填入。");
+        return;
+      }
+
+      setAnalysisError("");
+      setAnalysisNotice("");
+
+      const targetSongId = song.id;
+      const targetSongTitle = song.title;
+      const targetSongArtist = song.artist;
+      const shouldGenerateMood = !song.moodGuide || forceRefresh;
+      setSongAnalyzingProgress(targetSongId, { done: 0, total: song.lines.length });
+
+      try {
+        const analyzedLines = await analyzeLyricLines(song.lines, llmSettings, {
+          forceRefresh,
+          onProgress: (done, total) => {
+            setSongAnalyzingProgress(targetSongId, { done, total });
+          },
+          // 欄位級合併，避免覆蓋分析期間新增的時間軸或逐字音節
+          onPartialPatches: (patches) => {
+            mergeSongAnalysis(targetSongId, patches);
+          },
+        });
+
+        const allAnalyzed = analyzedLines.length > 0 && analyzedLines.every((l) => l.analyzed);
+        if (allAnalyzed && shouldGenerateMood) {
+          autoMoodAttemptedRef.current.add(targetSongId);
+          showAnalysisNotice("所有句子解析完成，正在自動生成意境導讀...", targetSongId);
+          void runGenerateMoodGuide(targetSongId, targetSongTitle, targetSongArtist, analyzedLines);
+        } else {
+          showAnalysisNotice("整首歌詞分析完成！", targetSongId);
+        }
+      } catch (error) {
+        if (isMountedRef.current && activeSongIdRef.current === targetSongId) {
+          setAnalysisError(error instanceof Error ? error.message : "分析時發生未知錯誤。");
+        }
+      } finally {
+        setSongAnalyzingProgress(targetSongId, null);
+      }
+    },
+    [
+      song,
+      llmSettings,
+      setSongAnalyzingProgress,
+      mergeSongAnalysis,
+      showAnalysisNotice,
+      runGenerateMoodGuide,
+    ]
+  );
+
+  const handleGenerateMoodGuide = useCallback(async () => {
+    if (!song || song.lines.length === 0) return;
+    await runGenerateMoodGuide(song.id, song.title, song.artist, song.lines);
+  }, [song, runGenerateMoodGuide]);
+
+  const handleFetchWordSync = useCallback(async () => {
+    if (!song || song.lines.length === 0 || isFetchingWordSync) return;
+
+    const targetSongId = song.id;
+    const controller = new AbortController();
+    wordSyncAbortRef.current?.abort();
+    wordSyncAbortRef.current = controller;
+
+    setIsFetchingWordSync(true);
+    setAnalysisError("");
+
+    try {
+      const result = await fetchLyricsPlusLyrics({
+        title: song.title,
+        artist: song.artist,
+        durationSec: durationMs > 0 ? durationMs / 1000 : undefined,
+        signal: controller.signal,
+      });
+
+      if (controller.signal.aborted || activeSongIdRef.current !== targetSongId) return;
+
+      if (!result || result.type !== "Word") {
+        showAnalysisNotice("LyricsPlus 目前查無此曲的逐字卡拉 OK 時間軸。", targetSongId);
+        return;
+      }
+
+      const { lines: mergedLines, matchedCount } = mergeWordTimingsIntoLines(
+        song.lines,
+        result.lines
+      );
+      if (matchedCount === 0) {
+        showAnalysisNotice("有找到逐字歌詞，但與目前歌詞文字差異過大無法自動對應。", targetSongId);
+        return;
+      }
+
+      // 欄位級合併時間軸，避免覆蓋同時進行中的 LLM 分析結果
+      const timingPatches: Record<string, LineTimingPatch> = {};
+      for (const line of mergedLines) {
+        timingPatches[line.id] = {
+          startTimeMs: line.startTimeMs,
+          endTimeMs: line.endTimeMs,
+          syllables: line.syllables,
+        };
+      }
+      mergeSongTimings(targetSongId, timingPatches);
+      showAnalysisNotice(
+        `已套用逐字卡拉 OK 時間軸（${matchedCount}/${song.lines.length} 句，來源：${result.source}）！`,
+        targetSongId
+      );
+    } catch {
+      if (!controller.signal.aborted && activeSongIdRef.current === targetSongId) {
+        showAnalysisNotice("查詢 LyricsPlus 逐字時間軸失敗，請稍後再試。", targetSongId);
+      }
+    } finally {
+      if (wordSyncAbortRef.current === controller) {
+        wordSyncAbortRef.current = null;
+      }
+      if (isMountedRef.current && activeSongIdRef.current === targetSongId) {
+        setIsFetchingWordSync(false);
+      }
+    }
+  }, [song, isFetchingWordSync, durationMs, mergeSongTimings, showAnalysisNotice]);
+  // #endregion
+
+  // #region ⚙️ Logic / Handlers
+  const hasApiKey = hasConfiguredApiKey(llmSettings);
+
+  const handleStampCurrentLine = useCallback(() => {
+    if (!song || song.lines.length === 0) return;
+    const currentIndex = song.lines.findIndex((line) => line.id === (selectedLine?.id ?? ""));
+    const targetIndex = currentIndex >= 0 ? currentIndex : 0;
+    const targetLine = song.lines[targetIndex];
+    const nowMs = getExactCurrentTimeMs();
+
+    updateLineTimestamp(song.id, targetLine.id, Math.max(0, nowMs - syncOffsetMs));
+
+    const nextLine = song.lines[targetIndex + 1];
+    if (nextLine) {
+      setSelectedLineId(nextLine.id);
+    }
+  }, [song, selectedLine?.id, getExactCurrentTimeMs, updateLineTimestamp, syncOffsetMs, setSelectedLineId]);
+
+  const handleStampRef = useRef(handleStampCurrentLine);
+  handleStampRef.current = handleStampCurrentLine;
+
+  // 手動打軸空白鍵監聽：固定依賴避免反覆拆裝，並排除輸入元件與長按重複事件
   useEffect(() => {
-    if (!isSyncMode || !song) return;
+    if (!isSyncMode || !songId) return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat) return;
       const target = event.target as HTMLElement | null;
-      if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
+      if (
+        target &&
+        (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable)
+      ) {
+        return;
+      }
       if (event.code !== "Space") return;
       event.preventDefault();
-      handleStampCurrentLine();
+      handleStampRef.current();
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  });
+  }, [isSyncMode, songId]);
 
   useEffect(() => {
     if (!song || !pendingAutoAnalyzeSongId || pendingAutoAnalyzeSongId !== song.id) return;
@@ -262,7 +649,7 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
     if (song.lines.length > 0 && hasConfiguredApiKey(llmSettings)) {
       void handleAnalyzeSong(false);
     }
-  }, [song, pendingAutoAnalyzeSongId, llmSettings, setPendingAutoAnalyzeSongId]);
+  }, [song, pendingAutoAnalyzeSongId, llmSettings, setPendingAutoAnalyzeSongId, handleAnalyzeSong]);
 
   // 若歌曲的所有句子皆已解析完成但尚未有意境導讀，自動補執行一次意境導讀
   useEffect(() => {
@@ -276,139 +663,98 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
 
     autoMoodAttemptedRef.current.add(song.id);
     void runGenerateMoodGuide(song.id, song.title, song.artist, song.lines);
-  }, [song, isAnalyzing, isGeneratingMood, llmSettings]);
-  // #endregion
+  }, [song, isAnalyzing, isGeneratingMood, llmSettings, runGenerateMoodGuide]);
 
-  const showAnalysisNotice = (message: string) => {
-    setAnalysisNotice(message);
-    if (noticeTimerRef.current !== null) {
-      window.clearTimeout(noticeTimerRef.current);
-    }
-    noticeTimerRef.current = window.setTimeout(() => {
-      setAnalysisNotice("");
-      noticeTimerRef.current = null;
-    }, 4500);
-  };
-
-  // #region 🌐 API Services
-  const runGenerateMoodGuide = async (
-    songId: string,
-    songTitle: string,
-    songArtist: string,
-    linesToAnalyze: NonNullable<typeof song>["lines"]
-  ) => {
-    if (linesToAnalyze.length === 0) return;
-    if (!hasConfiguredApiKey(llmSettings)) {
-      setMoodError("尚未設定 LLM API Key，請先至「設定」頁面填入。");
-      return;
-    }
-
-    setMoodError("");
-    setSongGeneratingMood(songId, true);
-    try {
-      const guide = await analyzeSongMoodGuide(songTitle, songArtist, linesToAnalyze, llmSettings);
-      updateSongMoodGuide(songId, guide);
-      showAnalysisNotice("曲目意境導讀已生成，可點上方「意境導讀」展開檢視！");
-    } catch (error) {
-      setMoodError(error instanceof Error ? error.message : "生成意境導讀時發生未知錯誤。");
-    } finally {
-      setSongGeneratingMood(songId, false);
-    }
-  };
-
-  const handleAnalyzeSong = async (forceRefresh = false) => {
-    if (!song || song.lines.length === 0) return;
-    if (!hasConfiguredApiKey(llmSettings)) {
-      setAnalysisError("尚未設定 LLM API Key，請先至「設定」頁面填入。");
-      return;
-    }
-
-    setAnalysisError("");
-    setAnalysisNotice("");
-
-    const targetSongId = song.id;
-    const targetSongTitle = song.title;
-    const targetSongArtist = song.artist;
-    const shouldGenerateMood = !song.moodGuide || forceRefresh;
-    setSongAnalyzingProgress(targetSongId, { done: 0, total: song.lines.length });
-
-    try {
-      const analyzedLines = await analyzeLyricLines(song.lines, llmSettings, {
-        forceRefresh,
-        onProgress: (done, total) => {
-          setSongAnalyzingProgress(targetSongId, { done, total });
-        },
-        onPartialResult: (partialLines) => {
-          updateSongLines(targetSongId, partialLines);
-        },
-      });
-      updateSongLines(targetSongId, analyzedLines);
-
-      const allAnalyzed = analyzedLines.length > 0 && analyzedLines.every((l) => l.analyzed);
-      if (allAnalyzed && shouldGenerateMood) {
-        autoMoodAttemptedRef.current.add(targetSongId);
-        showAnalysisNotice("所有句子解析完成，正在自動生成意境導讀...");
-        void runGenerateMoodGuide(targetSongId, targetSongTitle, targetSongArtist, analyzedLines);
-      } else {
-        showAnalysisNotice("整首歌詞分析完成！");
-      }
-    } catch (error) {
-      setAnalysisError(error instanceof Error ? error.message : "分析時發生未知錯誤。");
-    } finally {
-      setSongAnalyzingProgress(targetSongId, null);
-    }
-  };
-
-  const handleGenerateMoodGuide = async () => {
-    if (!song || song.lines.length === 0) return;
-    await runGenerateMoodGuide(song.id, song.title, song.artist, song.lines);
-  };
-  // #endregion
-
-  // #region ⚙️ Logic / Handlers
-  const syncedCount = song ? song.lines.filter((l) => l.startTimeMs !== undefined).length : 0;
-  const analyzedCount = song ? song.lines.filter((l) => l.analyzed).length : 0;
-  const hasApiKey = hasConfiguredApiKey(llmSettings);
-
-  const handleNavigateLine = (delta: -1 | 1) => {
-    if (!song || selectedLineIndex < 0) return;
-    const nextIndex = selectedLineIndex + delta;
-    const targetLine = song.lines[nextIndex];
-    if (!targetLine) return;
-
-    setSelectedLineId(targetLine.id);
-    if (!isSyncMode && isPlaying && song.youtubeVideoId && isReady && targetLine.startTimeMs !== undefined) {
-      seekTo(getAdjustedTimeMs(targetLine.startTimeMs));
-    }
-  };
-
-  const handleAdjustSyncOffset = (deltaMs: number) => {
+  const handleStartEditMeta = () => {
     if (!song) return;
-    updateSongSyncOffset(song.id, syncOffsetMs + deltaMs);
+    setEditTitle(song.title);
+    setEditArtist(song.artist === "未填寫歌手" ? "" : song.artist);
+    setIsEditingMeta(true);
   };
 
-  const handleResetSyncOffset = () => {
+  const handleSaveEditMeta = () => {
+    if (!song) return;
+    const trimmedTitle = editTitle.trim();
+    if (!trimmedTitle) return;
+    updateSongMeta(song.id, trimmedTitle, editArtist);
+    setIsEditingMeta(false);
+  };
+
+  const handleCancelEditMeta = () => {
+    setIsEditingMeta(false);
+  };
+
+  const handleNavigateLine = useCallback(
+    (delta: -1 | 1) => {
+      if (!song || selectedLineIndex < 0) return;
+      const nextIndex = selectedLineIndex + delta;
+      const targetLine = song.lines[nextIndex];
+      if (!targetLine) return;
+
+      pausedByInspectRef.current = false;
+      setIsPausedByInspect(false);
+      setSelectedLineId(targetLine.id);
+      if (
+        !isSyncMode &&
+        isPlaying &&
+        song.youtubeVideoId &&
+        isReady &&
+        targetLine.startTimeMs !== undefined
+      ) {
+        seekTo(getAdjustedTimeMs(targetLine.startTimeMs));
+      }
+    },
+    [song, selectedLineIndex, setSelectedLineId, isSyncMode, isPlaying, isReady, seekTo, getAdjustedTimeMs]
+  );
+
+  const handlePrevLine = useMemo(
+    () => (selectedLineIndex > 0 ? () => handleNavigateLine(-1) : undefined),
+    [selectedLineIndex, handleNavigateLine]
+  );
+
+  const handleNextLine = useMemo(
+    () =>
+      song && selectedLineIndex >= 0 && selectedLineIndex < song.lines.length - 1
+        ? () => handleNavigateLine(1)
+        : undefined,
+    [song, selectedLineIndex, handleNavigateLine]
+  );
+
+  const handleAdjustSyncOffset = useCallback(
+    (deltaMs: number) => {
+      if (!song) return;
+      updateSongSyncOffset(song.id, syncOffsetMs + deltaMs);
+    },
+    [song, syncOffsetMs, updateSongSyncOffset]
+  );
+
+  const handleResetSyncOffset = useCallback(() => {
     if (!song || syncOffsetMs === 0) return;
     updateSongSyncOffset(song.id, 0);
-  };
+  }, [song, syncOffsetMs, updateSongSyncOffset]);
 
-  const formatSyncOffsetLabel = (offsetMs: number): string => {
-    if (offsetMs === 0) return "0.0s";
-    const sign = offsetMs > 0 ? "+" : "-";
-    return `${sign}${(Math.abs(offsetMs) / 1000).toFixed(1)}s`;
-  };
-
-  const handleCyclePlaybackRate = () => {
+  const handleCyclePlaybackRate = useCallback(() => {
     const rates = [1, 0.85, 0.75];
     const currentIdx = rates.indexOf(playbackRate);
     const nextRate = rates[(currentIdx + 1) % rates.length];
     setPlaybackRate(nextRate);
-  };
+  }, [playbackRate, setPlaybackRate]);
 
-  const progressPct =
-    durationMs > 0 ? Math.min(100, Math.max(0, (currentTimeMs / durationMs) * 100)) : 0;
+  const handleTogglePlay = useCallback(() => {
+    pausedByInspectRef.current = false;
+    togglePlay();
+  }, [togglePlay]);
 
-  const handleToggleLoopLine = () => {
+  const handleToggleVideoCollapsed = useCallback(() => {
+    setIsVideoCollapsed((prev) => !prev);
+  }, []);
+
+  const handleClearTimestamps = useCallback(() => {
+    if (!song) return;
+    clearSongTimestamps(song.id);
+  }, [song, clearSongTimestamps]);
+
+  const handleToggleLoopLine = useCallback(() => {
     setIsLoopLine((prev) => {
       const next = !prev;
       if (next && song?.youtubeVideoId && isReady && selectedLine?.startTimeMs !== undefined) {
@@ -416,22 +762,51 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
       }
       return next;
     });
-  };
+  }, [song?.youtubeVideoId, isReady, selectedLine?.startTimeMs, seekTo, getAdjustedTimeMs]);
 
-  const handleStampCurrentLine = () => {
-    if (!song || song.lines.length === 0) return;
-    const currentIndex = song.lines.findIndex((line) => line.id === (selectedLine?.id ?? ""));
-    const targetIndex = currentIndex >= 0 ? currentIndex : 0;
-    const targetLine = song.lines[targetIndex];
-    const nowMs = getExactCurrentTimeMs();
+  const handleSelectPlayingLine = useMemo(
+    () => (playingLine ? () => setSelectedLineId(playingLine.id) : undefined),
+    [playingLine, setSelectedLineId]
+  );
 
-    updateLineTimestamp(song.id, targetLine.id, Math.max(0, nowMs - effectiveSyncOffsetMs));
+  const handlePanelSeekTo = useMemo(
+    () =>
+      song?.youtubeVideoId && isReady
+        ? (rawTimeMs: number) => seekTo(getAdjustedTimeMs(rawTimeMs), true)
+        : undefined,
+    [song?.youtubeVideoId, isReady, seekTo, getAdjustedTimeMs]
+  );
 
-    const nextLine = song.lines[targetIndex + 1];
-    if (nextLine) {
-      setSelectedLineId(nextLine.id);
-    }
-  };
+  const handleOpenSettings = useCallback(() => setActiveView("settings"), [setActiveView]);
+  const handleAnalyzeDefault = useCallback(() => {
+    void handleAnalyzeSong(false);
+  }, [handleAnalyzeSong]);
+
+  const handleSelectLyricRow = useCallback(
+    (line: LyricLine) => {
+      pausedByInspectRef.current = false;
+      setIsPausedByInspect(false);
+      setSelectedLineId(line.id);
+      if (isSyncMode) return;
+      if (line.startTimeMs !== undefined && song?.youtubeVideoId && isReady) {
+        seekTo(getAdjustedTimeMs(line.startTimeMs));
+      }
+      if (
+        typeof window !== "undefined" &&
+        window.matchMedia("(max-width: 64rem)").matches &&
+        spotlightRef.current
+      ) {
+        const rect = spotlightRef.current.getBoundingClientRect();
+        if (rect.top < 80 || rect.top > window.innerHeight - 120) {
+          spotlightRef.current.scrollIntoView({
+            behavior: "smooth",
+            block: "start",
+          });
+        }
+      }
+    },
+    [setSelectedLineId, isSyncMode, song?.youtubeVideoId, isReady, seekTo, getAdjustedTimeMs]
+  );
 
   const handleQuickAddLyrics = () => {
     if (!song) return;
@@ -454,7 +829,7 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
     setShowQuickLrcSearch(false);
   };
 
-  const handleAttachYouTube = () => {
+  const handleAttachYouTube = useCallback(() => {
     if (!song) return;
     const id = extractYouTubeVideoId(quickYoutubeUrl);
     if (!id) {
@@ -464,14 +839,14 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
     setYoutubeError("");
     updateSongYouTube(song.id, quickYoutubeUrl.trim(), id);
     setQuickYoutubeUrl("");
-  };
+  }, [song, quickYoutubeUrl, updateSongYouTube]);
   // #endregion
 
   // #region 🎨 Render UI
   if (!song) {
     return (
-      <div id="study-empty" className="empty-state">
-        <h1 className="empty-state__title">還沒有任何歌曲</h1>
+      <div id="study-workbench-empty" className="empty-state">
+        <div className="empty-state__title">曲庫裡還沒有歌曲</div>
         <p className="empty-state__desc">
           新增一首歌曲，貼上 YouTube 連結與日文歌詞，即可開始逐句學習文法與單字。
         </p>
@@ -482,6 +857,11 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
       </div>
     );
   }
+
+  const progressRatio =
+    analysisProgressState && analysisProgressState.total > 0
+      ? Math.min(1, Math.max(0, analysisProgressState.done / analysisProgressState.total))
+      : 0;
 
   return (
     <div id="study-workbench-root">
@@ -499,20 +879,84 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
               )}
             </div>
             <div className="song-banner__meta">
-              <div className="song-banner__title-row">
-                <h1 className="song-banner__title">{song.title}</h1>
-              </div>
-              <div className="song-banner__sub">
-                <span className="song-banner__artist">{song.artist}</span>
-                <span className="song-banner__dot" aria-hidden="true">·</span>
-                <span className="song-banner__stat num">
-                  分析 {analyzedCount}/{song.lines.length}
-                </span>
-                <span className="song-banner__dot" aria-hidden="true">·</span>
-                <span className="song-banner__stat num">
-                  時間軸 {syncedCount}/{song.lines.length}
-                </span>
-              </div>
+              {isEditingMeta ? (
+                <form
+                  className="song-banner__edit-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    handleSaveEditMeta();
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.nativeEvent.isComposing) return;
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      handleCancelEditMeta();
+                    }
+                  }}
+                >
+                  <div className="song-banner__edit-fields">
+                    <input
+                      type="text"
+                      className="input song-banner__edit-input song-banner__edit-input--title"
+                      value={editTitle}
+                      onChange={(e) => setEditTitle(e.target.value)}
+                      placeholder="歌曲名稱"
+                      aria-label="歌曲名稱"
+                      maxLength={120}
+                      autoFocus
+                    />
+                    <input
+                      type="text"
+                      className="input song-banner__edit-input song-banner__edit-input--artist"
+                      value={editArtist}
+                      onChange={(e) => setEditArtist(e.target.value)}
+                      placeholder="歌手名稱（選填）"
+                      aria-label="歌手名稱"
+                      maxLength={80}
+                    />
+                  </div>
+                  <div className="song-banner__edit-actions">
+                    <button
+                      type="submit"
+                      className="btn btn--sm btn--primary"
+                      disabled={!editTitle.trim()}
+                    >
+                      <Check size={14} />
+                      <span>儲存</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--sm btn--ghost"
+                      onClick={handleCancelEditMeta}
+                    >
+                      <X size={14} />
+                      <span>取消</span>
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <>
+                  <div className="song-banner__title-row">
+                    <h1 className="song-banner__title">{song.title}</h1>
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--icon song-banner__edit-btn"
+                      onClick={handleStartEditMeta}
+                      aria-label="編輯歌曲名稱與歌手"
+                      title="編輯歌曲名稱與歌手"
+                    >
+                      <Pencil size={13} />
+                    </button>
+                  </div>
+                  <div className="song-banner__sub">
+                    <span className="song-banner__artist">{song.artist}</span>
+                    <span className="song-banner__dot" aria-hidden="true">·</span>
+                    <span className="song-banner__stat num">
+                      分析 {analyzedCount}/{song.lines.length}
+                    </span>
+                  </div>
+                </>
+              )}
               {song.moodGuide && song.moodGuide.moodTags.length > 0 && (
                 <div className="song-banner__mood-tags">
                   {song.moodGuide.moodTags.map((tag) => (
@@ -556,7 +1000,7 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
               <button
                 type="button"
                 className="btn btn--sm btn--primary"
-                onClick={() => handleAnalyzeSong(analyzedCount === song.lines.length)}
+                onClick={() => void handleAnalyzeSong(analyzedCount === song.lines.length)}
                 disabled={isAnalyzing}
               >
                 <Sparkles size={14} />
@@ -566,6 +1010,29 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
                     : analyzedCount === song.lines.length
                       ? "重新分析"
                       : "LLM 分析歌詞"}
+                </span>
+              </button>
+            )}
+
+            {song.youtubeVideoId && song.lines.length > 0 && (
+              <button
+                type="button"
+                className={wordSyncedCount > 0 ? "btn btn--sm btn--accent" : "btn btn--sm"}
+                onClick={() => void handleFetchWordSync()}
+                disabled={isFetchingWordSync}
+                title="從開源社群 LyricsPlus 抓取逐字卡拉 OK 時間軸（保留現有單字與文法分析）"
+              >
+                {isFetchingWordSync ? (
+                  <Loader2 size={14} className="spin" />
+                ) : (
+                  <Mic2 size={14} />
+                )}
+                <span>
+                  {isFetchingWordSync
+                    ? "抓逐字中..."
+                    : wordSyncedCount > 0
+                      ? `逐字 ${wordSyncedCount}/${song.lines.length}`
+                      : "抓逐字軸"}
                 </span>
               </button>
             )}
@@ -590,8 +1057,8 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
             hasApiKey={hasApiKey}
             isGenerating={isGeneratingMood}
             errorMessage={moodError}
-            onGenerate={() => void handleGenerateMoodGuide()}
-            onOpenSettings={() => setActiveView("settings")}
+            onGenerate={handleGenerateMoodGuide}
+            onOpenSettings={handleOpenSettings}
           />
         )}
       </header>
@@ -600,28 +1067,19 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
         <div className="analysis-progress-card" role="status" aria-live="polite">
           <div className="analysis-progress-card__head">
             <span className="analysis-progress-card__title">
-              <Loader2 size={15} className="spin-icon" aria-hidden="true" />
+              <Loader2 size={15} className="spin" aria-hidden="true" />
               <span>
                 正在進行 LLM 逐句分析（不重複句 {analysisProgressState.done} / {analysisProgressState.total}，每批完成會即時儲存）
               </span>
             </span>
             <span className="analysis-progress-card__pct num">
-              {analysisProgressState.total > 0
-                ? Math.round((analysisProgressState.done / analysisProgressState.total) * 100)
-                : 0}
-              %
+              {Math.round(progressRatio * 100)}%
             </span>
           </div>
           <div className="progress-track" aria-hidden="true">
             <div
               className="progress-track__fill"
-              style={{
-                width: `${
-                  analysisProgressState.total > 0
-                    ? Math.round((analysisProgressState.done / analysisProgressState.total) * 100)
-                    : 0
-                }%`,
-              }}
+              style={{ transform: `scaleX(${progressRatio})` }}
             />
           </div>
         </div>
@@ -645,187 +1103,34 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
       )}
 
       <div className="stage-grid">
-        <section className="stage-player" aria-label="YouTube 播放器">
-          <div className={isVideoCollapsed ? "player-deck player-deck--collapsed" : "player-deck"}>
-            {song.youtubeVideoId ? (
-              <>
-                <div className={isVideoCollapsed ? "player-frame player-frame--collapsed" : "player-frame"}>
-                  <div ref={containerRef} />
-                </div>
-
-                <div className="player-controls-panel">
-                  <div className="player-scrubber-row">
-                    <span className="player-time num">{formatTimeMs(currentTimeMs)}</span>
-                    <input
-                      type="range"
-                      className="player-scrubber"
-                      min={0}
-                      max={durationMs > 0 ? durationMs : 100}
-                      step={250}
-                      value={durationMs > 0 ? Math.min(currentTimeMs, durationMs) : 0}
-                      disabled={!isReady || durationMs <= 0}
-                      aria-label="播放進度"
-                      style={{ "--seek-pct": `${progressPct}%` } as CSSProperties}
-                      onChange={(e) => seekTo(Number(e.target.value))}
-                    />
-                    <span className="player-time num">
-                      {durationMs > 0 ? formatTimeMs(durationMs) : isReady ? "--:--" : "載入中"}
-                    </span>
-                  </div>
-
-                  <div className="player-transport">
-                    <div className="player-transport__side">
-                      <button
-                        type="button"
-                        className={
-                          playbackRate !== 1
-                            ? "btn btn--sm btn--accent num"
-                            : "btn btn--sm btn--ghost num"
-                        }
-                        onClick={handleCyclePlaybackRate}
-                        disabled={!isReady}
-                        title="切換播放倍速（1.0x / 0.85x / 0.75x）"
-                      >
-                        {playbackRate.toFixed(playbackRate === 1 ? 1 : 2)}x
-                      </button>
-                    </div>
-
-                    <div className="player-transport__center">
-                      <button
-                        type="button"
-                        className="player-play-btn"
-                        onClick={togglePlay}
-                        disabled={!isReady}
-                        aria-label={isPlaying ? "暫停" : "播放"}
-                        title={isPlaying ? "暫停" : "播放"}
-                      >
-                        {isPlaying ? <Pause size={18} /> : <Play size={18} style={{ marginLeft: "2px" }} />}
-                      </button>
-                    </div>
-
-                    <div className="player-transport__side player-transport__side--right">
-                      {syncedCount > 0 && isSyncMode && (
-                        <button
-                          type="button"
-                          className="btn btn--sm btn--ghost"
-                          onClick={() => clearSongTimestamps(song.id)}
-                          title="清除整首歌的時間軸"
-                        >
-                          清除軸
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className={
-                          isVideoCollapsed
-                            ? "btn btn--sm btn--accent btn--icon"
-                            : "btn btn--sm btn--ghost btn--icon"
-                        }
-                        onClick={() => setIsVideoCollapsed((prev) => !prev)}
-                        aria-pressed={isVideoCollapsed}
-                        aria-label={isVideoCollapsed ? "展開 MV 畫面" : "收合 MV 畫面"}
-                        title={isVideoCollapsed ? "展開 MV 畫面" : "收合 MV 畫面"}
-                      >
-                        {isVideoCollapsed ? <VideoOff size={16} /> : <Video size={16} />}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn--sm btn--ghost btn--icon"
-                        onClick={toggleMute}
-                        disabled={!isReady}
-                        aria-label={isMuted ? "取消靜音" : "靜音"}
-                        title={isMuted ? "取消靜音" : "靜音"}
-                      >
-                        {isMuted ? <VolumeX size={16} /> : <Volume2 size={16} />}
-                      </button>
-                    </div>
-                  </div>
-
-                  {syncedCount > 0 && !isSyncMode && (
-                    <div className="player-sync-bar" aria-label="歌詞換句時間微調">
-                      <div className="player-sync-bar__meta">
-                        <span className="player-sync-bar__label">換句微調</span>
-                        <button
-                          type="button"
-                          className={
-                            syncOffsetMs !== 0
-                              ? "player-sync-bar__value player-sync-bar__value--active num"
-                              : "player-sync-bar__value num"
-                          }
-                          onClick={handleResetSyncOffset}
-                          disabled={syncOffsetMs === 0}
-                          title={
-                            syncOffsetMs !== 0
-                              ? "點擊歸零（恢復預設基準 +0.2s）"
-                              : "目前使用預設基準（+0.2s）"
-                          }
-                        >
-                          {formatSyncOffsetLabel(syncOffsetMs)}
-                        </button>
-                      </div>
-                      <div className="player-sync-bar__steps" role="group" aria-label="調整歌詞換句偏移量">
-                        <button
-                          type="button"
-                          className="player-sync-bar__btn num"
-                          onClick={() => handleAdjustSyncOffset(-500)}
-                          title="提前 0.5 秒換句"
-                        >
-                          -0.5
-                        </button>
-                        <button
-                          type="button"
-                          className="player-sync-bar__btn num"
-                          onClick={() => handleAdjustSyncOffset(-100)}
-                          title="提前 0.1 秒換句"
-                        >
-                          -0.1
-                        </button>
-                        <button
-                          type="button"
-                          className="player-sync-bar__btn num"
-                          onClick={() => handleAdjustSyncOffset(100)}
-                          title="延後 0.1 秒換句"
-                        >
-                          +0.1
-                        </button>
-                        <button
-                          type="button"
-                          className="player-sync-bar__btn num"
-                          onClick={() => handleAdjustSyncOffset(500)}
-                          title="延後 0.5 秒換句"
-                        >
-                          +0.5
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </>
-            ) : (
-              <div className="player-empty">
-                <Disc3 size={28} aria-hidden="true" />
-                <p>此歌曲尚未綁定 YouTube 影片，目前為純歌詞閱讀模式。</p>
-                <div className="player-empty__form">
-                  <input
-                    type="text"
-                    className="input"
-                    placeholder="貼上 YouTube 網址以開啟同步播放"
-                    value={quickYoutubeUrl}
-                    onChange={(e) => setQuickYoutubeUrl(e.target.value)}
-                  />
-                  <button type="button" className="btn" onClick={handleAttachYouTube}>
-                    綁定
-                  </button>
-                </div>
-                {youtubeError && (
-                  <span className="field__hint" style={{ color: "var(--color-error)" }}>
-                    {youtubeError}
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
-        </section>
+        <PlayerDeck
+          youtubeVideoId={song.youtubeVideoId}
+          containerRef={containerRef}
+          isReady={isReady}
+          isPlaying={isPlaying}
+          durationMs={durationMs}
+          playbackRate={playbackRate}
+          isMuted={isMuted}
+          playerError={playerError}
+          isVideoCollapsed={isVideoCollapsed}
+          isSyncMode={isSyncMode}
+          syncedCount={syncedCount}
+          syncOffsetMs={syncOffsetMs}
+          quickYoutubeUrl={quickYoutubeUrl}
+          youtubeError={youtubeError}
+          subscribeTime={subscribeTime}
+          getSnapshotTimeMs={getSnapshotTimeMs}
+          onSeekTo={seekTo}
+          onTogglePlay={handleTogglePlay}
+          onCyclePlaybackRate={handleCyclePlaybackRate}
+          onToggleVideoCollapsed={handleToggleVideoCollapsed}
+          onToggleMute={toggleMute}
+          onClearTimestamps={handleClearTimestamps}
+          onAdjustSyncOffset={handleAdjustSyncOffset}
+          onResetSyncOffset={handleResetSyncOffset}
+          onQuickYoutubeUrlChange={setQuickYoutubeUrl}
+          onAttachYouTube={handleAttachYouTube}
+        />
 
         <div ref={spotlightRef} className="stage-spotlight">
           <AnalysisPanel
@@ -841,31 +1146,25 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
             hasApiKey={hasApiKey}
             isPlaying={isPlaying}
             isLoopLine={isLoopLine}
+            isInspecting={isInspectingAnnotation}
+            isPausedByInspect={isPausedByInspect}
             playingLine={playingLine}
-            onPrevLine={selectedLineIndex > 0 ? () => handleNavigateLine(-1) : undefined}
-            onNextLine={
-              selectedLineIndex >= 0 && selectedLineIndex < song.lines.length - 1
-                ? () => handleNavigateLine(1)
-                : undefined
-            }
+            settledTimeMs={settledTimeMs}
+            getLiveTimeMs={song.youtubeVideoId && isReady ? getInterpolatedTimeMs : undefined}
+            syncOffsetMs={syncOffsetMs}
+            onPrevLine={handlePrevLine}
+            onNextLine={handleNextLine}
             onToggleLoopLine={
               song.youtubeVideoId && isReady && selectedLine?.startTimeMs !== undefined
                 ? handleToggleLoopLine
                 : undefined
             }
-            onSelectPlayingLine={
-              playingLine ? () => setSelectedLineId(playingLine.id) : undefined
-            }
-            syncOffsetMs={effectiveSyncOffsetMs}
+            onSelectPlayingLine={handleSelectPlayingLine}
             onInspectingChange={setIsInspectingAnnotation}
-            onSeekTo={
-              song.youtubeVideoId && isReady
-                ? (rawTimeMs) => seekTo(getAdjustedTimeMs(rawTimeMs), true)
-                : undefined
-            }
+            onSeekTo={handlePanelSeekTo}
             onToggleVocab={toggleVocab}
-            onAnalyzeAll={() => handleAnalyzeSong(false)}
-            onOpenSettings={() => setActiveView("settings")}
+            onAnalyzeAll={handleAnalyzeDefault}
+            onOpenSettings={handleOpenSettings}
           />
         </div>
       </div>
@@ -875,13 +1174,11 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
           <span className="sync-banner__text">
             打軸模式：唱到「{selectedLine?.originalText.slice(0, 14) ?? ""}」按空白鍵或點擊按鈕記錄時間。
           </span>
-          <button
-            type="button"
-            className="btn btn--primary sync-banner__btn"
-            onClick={handleStampCurrentLine}
-          >
-            記錄目前時間 ({formatTimeMs(currentTimeMs)})
-          </button>
+          <SyncStampButton
+            subscribeTime={subscribeTime}
+            getSnapshotTimeMs={getSnapshotTimeMs}
+            onStamp={handleStampCurrentLine}
+          />
         </div>
       )}
 
@@ -934,6 +1231,7 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
             )}
             <textarea
               className="textarea"
+              aria-label="貼上日文歌詞或 LRC 內容"
               placeholder={"在此貼上日文歌詞或 LRC 格式...\n例如：朝の光が窓を叩いている"}
               value={quickLyrics}
               onChange={(e) => setQuickLyrics(e.target.value)}
@@ -947,71 +1245,18 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
           </div>
         ) : (
           <div className="lyric-list">
-            {song.lines.map((line) => {
-              const isSelected = selectedLine?.id === line.id;
-              const isActivePlaying = playingLineId === line.id && isPlaying;
-              const rowClass = isActivePlaying
-                ? "lyric-row lyric-row--playing"
-                : isSelected
-                  ? "lyric-row lyric-row--selected"
-                  : "lyric-row";
-
-              return (
-                <button
-                  key={line.id}
-                  type="button"
-                  className={rowClass}
-                  onClick={() => {
-                    setSelectedLineId(line.id);
-                    if (isSyncMode) return;
-                    if (line.startTimeMs !== undefined && song.youtubeVideoId && isReady) {
-                      seekTo(getAdjustedTimeMs(line.startTimeMs));
-                    }
-                    if (
-                      typeof window !== "undefined" &&
-                      window.matchMedia("(max-width: 64rem)").matches &&
-                      spotlightRef.current
-                    ) {
-                      const rect = spotlightRef.current.getBoundingClientRect();
-                      if (rect.top < 80 || rect.top > window.innerHeight - 120) {
-                        spotlightRef.current.scrollIntoView({
-                          behavior: "smooth",
-                          block: "start",
-                        });
-                      }
-                    }
-                  }}
-                >
-                  <span className="lyric-row__time-wrap">
-                    {isActivePlaying && <span className="live-dot live-dot--playing" aria-hidden="true" />}
-                    <span className="lyric-row__time num">
-                      {formatTimeMs(
-                        line.startTimeMs !== undefined
-                          ? getAdjustedTimeMs(line.startTimeMs)
-                          : undefined
-                      )}
-                    </span>
-                  </span>
-                  <div className="lyric-row__body">
-                    <div className="lyric-row__jp">
-                      <RubyText
-                        text={line.originalText}
-                        segments={line.rubySegments}
-                        showRuby={displayOptions.showRuby}
-                      />
-                    </div>
-                    {displayOptions.showTranslation && line.translationZh && (
-                      <span className="lyric-row__zh">{line.translationZh}</span>
-                    )}
-                  </div>
-                  <span className="lyric-row__action">
-                    <span className={line.analyzed ? "tag tag--in" : "tag tag--out"}>
-                      {line.analyzed ? `${line.grammarPoints.length} 文法` : "待分析"}
-                    </span>
-                  </span>
-                </button>
-              );
-            })}
+            {song.lines.map((line) => (
+              <LyricRow
+                key={line.id}
+                line={line}
+                isSelected={selectedLine?.id === line.id}
+                isActivePlaying={playingLineId === line.id && isPlaying}
+                syncOffsetMs={syncOffsetMs}
+                showRuby={displayOptions.showRuby}
+                showTranslation={displayOptions.showTranslation}
+                onSelect={handleSelectLyricRow}
+              />
+            ))}
           </div>
         )}
       </section>

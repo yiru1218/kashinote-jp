@@ -13,9 +13,17 @@ export interface GrammarPoint {
   exampleInLine?: string;
 }
 
+export interface LyricSyllable {
+  text: string;
+  startTimeMs: number;
+  endTimeMs: number;
+}
+
 export interface LyricLine {
   id: string;
   startTimeMs?: number;
+  endTimeMs?: number;
+  syllables?: LyricSyllable[];
   originalText: string;
   rubySegments?: RubySegment[];
   translationZh: string;

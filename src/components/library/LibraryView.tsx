@@ -75,6 +75,7 @@ const LibraryView = ({ onOpenImportModal }: LibraryViewProps) => {
           <input
             type="search"
             className="input filter-row__search"
+            aria-label="搜尋歌名或歌手"
             placeholder="搜尋歌名或歌手..."
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
@@ -83,7 +84,18 @@ const LibraryView = ({ onOpenImportModal }: LibraryViewProps) => {
         <span className="field__hint num">共 {filteredSongs.length} 首</span>
       </div>
 
-      {filteredSongs.length === 0 ? (
+      {songs.length === 0 ? (
+        <div className="empty-state">
+          <div className="empty-state__title">曲庫裡還沒有任何歌曲</div>
+          <p className="empty-state__desc">
+            貼上喜歡的日文歌 YouTube 連結與歌詞，開始你的第一篇逐句學習筆記。
+          </p>
+          <button type="button" className="btn btn--primary" onClick={onOpenImportModal}>
+            <Plus size={15} />
+            <span>新增第一首歌曲</span>
+          </button>
+        </div>
+      ) : filteredSongs.length === 0 ? (
         <div className="empty-state">
           <div className="empty-state__title">找不到符合的歌曲</div>
           <p className="empty-state__desc">
@@ -97,7 +109,6 @@ const LibraryView = ({ onOpenImportModal }: LibraryViewProps) => {
         <div className="track-list">
           {filteredSongs.map((song) => {
             const analyzedCount = song.lines.filter((l) => l.analyzed).length;
-            const syncedCount = song.lines.filter((l) => l.startTimeMs !== undefined).length;
             const isActive = song.id === activeSongId;
             const analyzingProgress = analyzingSongs[song.id];
 
@@ -113,6 +124,8 @@ const LibraryView = ({ onOpenImportModal }: LibraryViewProps) => {
                 }
                 onClick={() => selectSong(song.id)}
                 onKeyDown={(event) => {
+                  // 忽略由內部刪除按鈕冒泡上來的鍵盤事件
+                  if (event.target !== event.currentTarget) return;
                   if (event.key === "Enter" || event.key === " ") {
                     event.preventDefault();
                     selectSong(song.id);
@@ -124,6 +137,7 @@ const LibraryView = ({ onOpenImportModal }: LibraryViewProps) => {
                     <img
                       src={`https://i.ytimg.com/vi/${song.youtubeVideoId}/mqdefault.jpg`}
                       alt=""
+                      loading="lazy"
                     />
                   ) : (
                     <Disc3 size={22} />
@@ -138,7 +152,7 @@ const LibraryView = ({ onOpenImportModal }: LibraryViewProps) => {
                 <div className="track-card__stats">
                   {analyzingProgress && (
                     <span className="tag tag--accent-soft num">
-                      <Loader2 size={12} className="spin-icon" aria-hidden="true" />
+                      <Loader2 size={12} className="spin" aria-hidden="true" />
                       <span>
                         分析中 {analyzingProgress.done}/{analyzingProgress.total}
                       </span>
@@ -150,9 +164,6 @@ const LibraryView = ({ onOpenImportModal }: LibraryViewProps) => {
                   </span>
                   <span className="tag tag--out num">
                     分析 {analyzedCount}/{song.lines.length}
-                  </span>
-                  <span className="tag tag--out num">
-                    時間軸 {syncedCount}/{song.lines.length}
                   </span>
                 </div>
 

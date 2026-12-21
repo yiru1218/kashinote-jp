@@ -13,6 +13,13 @@ import type {
   ThemeMode,
 } from "../types/song";
 
+export type LineAnalysisPatch = Pick<
+  LyricLine,
+  "rubySegments" | "translationZh" | "tokens" | "grammarPoints" | "analyzed"
+>;
+
+export type LineTimingPatch = Pick<LyricLine, "startTimeMs" | "endTimeMs" | "syllables">;
+
 interface LearningState {
   activeView: AppView;
   themeMode: ThemeMode;
@@ -37,7 +44,10 @@ interface LearningState {
   toggleThemeMode: () => void;
   selectSong: (songId: string) => void;
   addSong: (song: Song) => void;
+  updateSongMeta: (songId: string, title: string, artist: string) => void;
   updateSongLines: (songId: string, lines: LyricLine[]) => void;
+  mergeSongAnalysis: (songId: string, patchesByLineId: Record<string, LineAnalysisPatch>) => void;
+  mergeSongTimings: (songId: string, patchesByLineId: Record<string, LineTimingPatch>) => void;
   updateSongMoodGuide: (songId: string, moodGuide: SongMoodGuide) => void;
   updateSongYouTube: (songId: string, youtubeUrl: string, youtubeVideoId?: string) => void;
   updateLineTimestamp: (songId: string, lineId: string, startTimeMs: number) => void;
@@ -54,6 +64,7 @@ interface LearningState {
   ) => void;
   openVocabSource: (item: SavedVocabItem) => boolean;
   removeVocab: (vocabId: string) => void;
+  restoreVocab: (item: SavedVocabItem) => void;
   updateLlmSettings: (partial: Partial<LlmSettings>) => void;
   toggleDisplayOption: (key: keyof DisplayOptions) => void;
   hydrateFromCloud: (payload: {
@@ -62,6 +73,7 @@ interface LearningState {
     themeMode: ThemeMode;
     displayOptions: DisplayOptions;
   }) => void;
+  resetUserData: () => void;
 }
 
 const defaultLlmSettings: LlmSettings = {
@@ -78,14 +90,16 @@ const defaultDisplayOptions: DisplayOptions = {
   showTranslation: true,
 };
 
+const initialDemoSong = demoSongs[0];
+
 export const useLearningStore = create<LearningState>()(
   persist(
     (set) => ({
       activeView: "study",
       themeMode: "light",
       songs: demoSongs,
-      activeSongId: demoSongs[0].id,
-      selectedLineId: demoSongs[0].lines[0]?.id ?? null,
+      activeSongId: initialDemoSong?.id ?? "",
+      selectedLineId: initialDemoSong?.lines[0]?.id ?? null,
       savedVocab: [],
       llmSettings: defaultLlmSettings,
       displayOptions: defaultDisplayOptions,
@@ -144,6 +158,41 @@ export const useLearningStore = create<LearningState>()(
           activeView: "study",
         })),
 
+      updateSongMeta: (songId, title, artist) =>
+        set((state) => {
+          const nextTitle = title.trim();
+          if (!nextTitle) return state;
+          const nextArtist = artist.trim() || "未填寫歌手";
+          const targetSong = state.songs.find((song) => song.id === songId);
+          if (!targetSong) return state;
+          if (targetSong.title === nextTitle && targetSong.artist === nextArtist) {
+            return state;
+          }
+          const prevTitle = targetSong.title;
+
+          return {
+            songs: state.songs.map((song) =>
+              song.id === songId
+                ? {
+                    ...song,
+                    title: nextTitle,
+                    artist: nextArtist,
+                    updatedAt: new Date().toISOString(),
+                  }
+                : song
+            ),
+            savedVocab:
+              prevTitle !== nextTitle
+                ? state.savedVocab.map((item) =>
+                    item.sourceSongId === songId ||
+                    (!item.sourceSongId && item.sourceSongTitle === prevTitle)
+                      ? { ...item, sourceSongTitle: nextTitle }
+                      : item
+                  )
+                : state.savedVocab,
+          };
+        }),
+
       updateSongLines: (songId, lines) =>
         set((state) => ({
           songs: state.songs.map((song) =>
@@ -152,6 +201,70 @@ export const useLearningStore = create<LearningState>()(
               : song
           ),
         })),
+
+      // 欄位級合併分析結果，避免覆蓋分析期間新增的時間軸或逐字音節
+      mergeSongAnalysis: (songId, patchesByLineId) =>
+        set((state) => {
+          const hasSong = state.songs.some((song) => song.id === songId);
+          if (!hasSong) return state;
+
+          return {
+            songs: state.songs.map((song) => {
+              if (song.id !== songId) return song;
+              let changed = false;
+              const nextLines = song.lines.map((line) => {
+                const patch = patchesByLineId[line.id];
+                if (!patch) return line;
+                changed = true;
+                return {
+                  ...line,
+                  rubySegments: patch.rubySegments,
+                  translationZh: patch.translationZh,
+                  tokens: patch.tokens,
+                  grammarPoints: patch.grammarPoints,
+                  analyzed: patch.analyzed,
+                };
+              });
+              if (!changed) return song;
+              return {
+                ...song,
+                lines: nextLines,
+                updatedAt: new Date().toISOString(),
+              };
+            }),
+          };
+        }),
+
+      // 欄位級合併時間軸與逐字音節，避免覆蓋進行中的 LLM 分析結果
+      mergeSongTimings: (songId, patchesByLineId) =>
+        set((state) => {
+          const hasSong = state.songs.some((song) => song.id === songId);
+          if (!hasSong) return state;
+
+          return {
+            songs: state.songs.map((song) => {
+              if (song.id !== songId) return song;
+              let changed = false;
+              const nextLines = song.lines.map((line) => {
+                const patch = patchesByLineId[line.id];
+                if (!patch) return line;
+                changed = true;
+                return {
+                  ...line,
+                  startTimeMs: patch.startTimeMs,
+                  endTimeMs: patch.endTimeMs,
+                  syllables: patch.syllables,
+                };
+              });
+              if (!changed) return song;
+              return {
+                ...song,
+                lines: nextLines,
+                updatedAt: new Date().toISOString(),
+              };
+            }),
+          };
+        }),
 
       updateSongMoodGuide: (songId, moodGuide) =>
         set((state) => ({
@@ -179,7 +292,9 @@ export const useLearningStore = create<LearningState>()(
                   ...song,
                   updatedAt: new Date().toISOString(),
                   lines: song.lines.map((line) =>
-                    line.id === lineId ? { ...line, startTimeMs: Math.max(0, Math.round(startTimeMs)) } : line
+                    line.id === lineId
+                      ? { ...line, startTimeMs: Math.max(0, Math.round(startTimeMs)) }
+                      : line
                   ),
                 }
               : song
@@ -210,7 +325,12 @@ export const useLearningStore = create<LearningState>()(
                   ...song,
                   syncOffsetMs: 0,
                   updatedAt: new Date().toISOString(),
-                  lines: song.lines.map((line) => ({ ...line, startTimeMs: undefined })),
+                  lines: song.lines.map((line) => ({
+                    ...line,
+                    startTimeMs: undefined,
+                    endTimeMs: undefined,
+                    syllables: undefined,
+                  })),
                 }
               : song
           ),
@@ -222,6 +342,12 @@ export const useLearningStore = create<LearningState>()(
           const nextActive =
             state.activeSongId === songId ? remaining[0]?.id ?? "" : state.activeSongId;
           const nextSong = remaining.find((s) => s.id === nextActive);
+
+          const nextAnalyzing = { ...state.analyzingSongs };
+          delete nextAnalyzing[songId];
+          const nextGeneratingMood = { ...state.generatingMoodSongs };
+          delete nextGeneratingMood[songId];
+
           return {
             songs: remaining,
             activeSongId: nextActive,
@@ -229,6 +355,10 @@ export const useLearningStore = create<LearningState>()(
               state.activeSongId === songId
                 ? nextSong?.lines[0]?.id ?? null
                 : state.selectedLineId,
+            analyzingSongs: nextAnalyzing,
+            generatingMoodSongs: nextGeneratingMood,
+            pendingAutoAnalyzeSongId:
+              state.pendingAutoAnalyzeSongId === songId ? null : state.pendingAutoAnalyzeSongId,
           };
         }),
 
@@ -292,6 +422,14 @@ export const useLearningStore = create<LearningState>()(
           savedVocab: state.savedVocab.filter((item) => item.id !== vocabId),
         })),
 
+      restoreVocab: (item) =>
+        set((state) => {
+          if (state.savedVocab.some((existing) => existing.id === item.id)) {
+            return state;
+          }
+          return { savedVocab: [item, ...state.savedVocab] };
+        }),
+
       updateLlmSettings: (partial) =>
         set((state) => ({
           llmSettings: { ...state.llmSettings, ...partial },
@@ -324,18 +462,56 @@ export const useLearningStore = create<LearningState>()(
             selectedLineId: nextSelectedLineId,
           };
         }),
+
+      // 登出時隔離前一位帳號的本機歌曲與單字，避免切換帳號時誤上傳
+      resetUserData: () =>
+        set({
+          songs: demoSongs,
+          activeSongId: initialDemoSong?.id ?? "",
+          selectedLineId: initialDemoSong?.lines[0]?.id ?? null,
+          savedVocab: [],
+          pendingAutoAnalyzeSongId: null,
+          analyzingSongs: {},
+          generatingMoodSongs: {},
+        }),
     }),
     {
       name: "kashinote:store-v1",
+      version: 2,
+      // 排除高頻變動的 selectedLineId，避免播放換句時頻繁同步序列化整份曲庫
       partialize: (state) => ({
         themeMode: state.themeMode,
         songs: state.songs,
         activeSongId: state.activeSongId,
-        selectedLineId: state.selectedLineId,
         savedVocab: state.savedVocab,
         llmSettings: state.llmSettings,
         displayOptions: state.displayOptions,
       }),
+      merge: (persistedState, currentState) => {
+        const persisted = (persistedState ?? {}) as Partial<LearningState>;
+        // 只要本機曾存過曲庫陣列（包含已全數刪空），就尊重使用者狀態不自動補回示範曲
+        const songs = Array.isArray(persisted.songs) ? persisted.songs : currentState.songs;
+        const activeSong =
+          songs.find((song) => song.id === persisted.activeSongId) ?? songs[0];
+
+        return {
+          ...currentState,
+          ...persisted,
+          songs,
+          activeSongId: activeSong?.id ?? "",
+          selectedLineId: activeSong?.lines[0]?.id ?? null,
+          savedVocab: Array.isArray(persisted.savedVocab) ? persisted.savedVocab : [],
+          themeMode: persisted.themeMode === "dark" ? "dark" : "light",
+          llmSettings: {
+            ...defaultLlmSettings,
+            ...(persisted.llmSettings ?? {}),
+          },
+          displayOptions: {
+            ...defaultDisplayOptions,
+            ...(persisted.displayOptions ?? {}),
+          },
+        };
+      },
     }
   )
 );

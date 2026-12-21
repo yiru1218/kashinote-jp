@@ -18,19 +18,14 @@
   --text-lg: 1.1875rem;
   --text-xl: 1.4375rem;
   --text-2xl: 1.75rem;
-  --text-3xl: 2.125rem;
   --text-display: 1.875rem;
   --text-section: 1.1875rem;
   --text-title: 1rem;
-  --text-lead: 1rem;
 
   /* Motion & Layering */
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
   --dur-micro: 140ms;
   --dur-short: 240ms;
-  --dur-long: 420ms;
-  --z-base: 1;
   --z-raised: 10;
   --z-dropdown: 100;
   --z-sticky: 200;
@@ -40,9 +35,14 @@
 
   /* Layout */
   --sidebar-width: 248px;
+  --sidebar-collapsed-width: 68px;
   --container: 1280px;
   --gutter: 32px;
   --gap-columns: 28px;
+
+  /* Shared Decorative Masks & Media */
+  --color-media-bg: oklch(10% 0.01 265);
+  --mask-grammar-wave: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='5' viewBox='0 0 10 5'%3E%3Cpath d='M0 3.2 Q 2.5 0.4, 5 3.2 T 10 3.2' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
 
   /* Daylight Sleeve — 明亮主題（唱片行試聽區日光冷灰底＋純白立體卡片） */
   --color-paper: oklch(92.8% 0.008 258);
@@ -51,7 +51,6 @@
   --color-sidebar: oklch(96.8% 0.004 258);
   --color-card: oklch(99.8% 0.001 260);
   --color-card-elevated: oklch(100% 0 0);
-  --color-card-glass: oklch(99.8% 0.002 260 / 0.94);
   --color-card-edge: oklch(81.5% 0.012 258);
   --color-ink: oklch(15.5% 0.015 265);
   --color-ink-2: oklch(31% 0.014 265);
@@ -61,8 +60,8 @@
   --card-inset-highlight: inset 0 1px 0 oklch(100% 0 0 / 0.8);
 
   /* Brand Accent: Vinyl Vermilion */
-  --color-accent: oklch(55.5% 0.205 27);
-  --color-accent-hover: oklch(49.5% 0.205 27);
+  --color-accent: oklch(52.5% 0.205 27);
+  --color-accent-hover: oklch(47% 0.205 27);
   --color-accent-ink: oklch(99% 0.004 27);
   --color-accent-soft: oklch(93.8% 0.036 27);
   --color-accent-soft-ink: oklch(38% 0.145 27);
@@ -72,14 +71,11 @@
   --color-grammar-soft: oklch(91.5% 0.048 250);
   --color-grammar-soft-ink: oklch(30% 0.125 254);
   --color-token-line: oklch(68% 0.165 74);
-  --color-token-soft: oklch(93.5% 0.055 86);
-  --color-highlighter: oklch(92.5% 0.125 92 / 0.72);
-  --color-highlighter-soft: oklch(92.5% 0.125 92 / 0.45);
-  --color-highlighter-grammar: oklch(83% 0.105 248);
-  --color-highlighter-grammar-soft: oklch(85% 0.09 248 / 0.52);
+  --color-highlighter: oklch(93% 0.155 92 / 0.84);
+  --color-highlighter-soft: oklch(93% 0.145 92 / 0.52);
 
   /* Feedback & System */
-  --color-focus: oklch(55.5% 0.205 27);
+  --color-focus: oklch(52.5% 0.205 27);
   --color-error: oklch(51% 0.195 25);
   --color-error-soft: oklch(94.5% 0.035 25);
   --color-success: oklch(46% 0.135 154);
@@ -90,7 +86,7 @@
   /* Vinyl Disc Visual */
   --color-vinyl-base: oklch(18% 0.012 265);
   --color-vinyl-groove: oklch(28% 0.012 265);
-  --color-vinyl-label: oklch(55.5% 0.205 27);
+  --color-vinyl-label: oklch(52.5% 0.205 27);
 
   /* Typography */
   --font-display: "Bricolage Grotesque", "Noto Sans JP", "Noto Sans TC", system-ui, sans-serif;
@@ -122,7 +118,6 @@
   --color-sidebar: oklch(15.2% 0.013 265);
   --color-card: oklch(19.2% 0.014 265);
   --color-card-elevated: oklch(24.5% 0.015 265);
-  --color-card-glass: oklch(22% 0.014 265 / 0.94);
   --color-card-edge: oklch(34.5% 0.016 265);
   --color-ink: oklch(96% 0.005 260);
   --color-ink-2: oklch(84.5% 0.008 260);
@@ -143,11 +138,8 @@
   --color-grammar-soft: oklch(27% 0.068 246);
   --color-grammar-soft-ink: oklch(94% 0.035 240);
   --color-token-line: oklch(83% 0.16 86);
-  --color-token-soft: oklch(28% 0.055 82);
-  --color-highlighter: oklch(86% 0.135 88 / 0.30);
-  --color-highlighter-soft: oklch(86% 0.135 88 / 0.20);
-  --color-highlighter-grammar: oklch(68% 0.14 240 / 0.42);
-  --color-highlighter-grammar-soft: oklch(70% 0.135 240 / 0.24);
+  --color-highlighter: oklch(88% 0.165 88 / 0.44);
+  --color-highlighter-soft: oklch(88% 0.155 88 / 0.28);
 
   /* Feedback & System */
   --color-focus: oklch(72% 0.18 30);

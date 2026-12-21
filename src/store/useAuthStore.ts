@@ -2,8 +2,8 @@ import type { User } from "@supabase/supabase-js";
 import { create } from "zustand";
 import { isSupabaseConfigured, supabase } from "../lib/supabase";
 import {
-  deleteCloudSong,
-  deleteCloudVocabItem,
+  deleteCloudSongs,
+  deleteCloudVocabItems,
   fetchCloudSnapshot,
   mergeLocalAndCloudData,
   upsertCloudPreferences,
@@ -13,9 +13,9 @@ import {
 import type { SavedVocabItem, Song } from "../types/song";
 import { useLearningStore } from "./useLearningStore";
 
-export type SyncStatus = "idle" | "syncing" | "synced" | "error";
+type SyncStatus = "idle" | "syncing" | "synced" | "error";
 
-export interface AuthActionResult {
+interface AuthActionResult {
   ok: boolean;
   message?: string;
   needsEmailConfirmation?: boolean;
@@ -42,6 +42,12 @@ let isHydratingFromCloud = false;
 let syncTimerId: number | null = null;
 let unsubscribeStoreListener: (() => void) | null = null;
 let activeSyncUserId: string | null = null;
+let hydratedUserId: string | null = null;
+let hydrateGeneration = 0;
+
+// 序列化鎖：確保同一時間僅有一筆 flushPendingSync 執行
+let inFlightFlushPromise: Promise<void> | null = null;
+let needsFollowUpFlush = false;
 
 // 待同步批次佇列
 const pendingUpsertSongs = new Map<string, Song>();
@@ -56,6 +62,7 @@ function clearPendingQueues(): void {
   pendingUpsertVocab.clear();
   pendingDeleteVocabIds.clear();
   pendingPreferencesDirty = false;
+  needsFollowUpFlush = false;
   if (syncTimerId !== null) {
     window.clearTimeout(syncTimerId);
     syncTimerId = null;
@@ -82,7 +89,7 @@ function formatAuthError(message: string): string {
   return message;
 }
 
-async function flushPendingSync(): Promise<void> {
+async function runFlushCycle(): Promise<void> {
   const userId = activeSyncUserId;
   if (!userId) return;
 
@@ -116,14 +123,14 @@ async function flushPendingSync(): Promise<void> {
     if (songsToUpsert.length > 0) {
       tasks.push(upsertCloudSongs(userId, songsToUpsert));
     }
-    for (const songId of songIdsToDelete) {
-      tasks.push(deleteCloudSong(userId, songId));
+    if (songIdsToDelete.length > 0) {
+      tasks.push(deleteCloudSongs(userId, songIdsToDelete));
     }
     if (vocabToUpsert.length > 0) {
       tasks.push(upsertCloudVocabItems(userId, vocabToUpsert));
     }
-    for (const vocabId of vocabIdsToDelete) {
-      tasks.push(deleteCloudVocabItem(userId, vocabId));
+    if (vocabIdsToDelete.length > 0) {
+      tasks.push(deleteCloudVocabItems(userId, vocabIdsToDelete));
     }
     if (shouldSyncPrefs) {
       const { themeMode, displayOptions } = useLearningStore.getState();
@@ -132,24 +139,74 @@ async function flushPendingSync(): Promise<void> {
 
     await Promise.all(tasks);
 
-    useAuthStore.setState({
-      syncStatus: "synced",
-      lastSyncedAt: new Date().toISOString(),
-      syncError: null,
-    });
+    if (activeSyncUserId === userId) {
+      useAuthStore.setState({
+        syncStatus: "synced",
+        lastSyncedAt: new Date().toISOString(),
+        syncError: null,
+      });
+    }
   } catch (error) {
-    // 同步失敗時放回佇列，方便後續手動或下次變動重試
-    for (const song of songsToUpsert) pendingUpsertSongs.set(song.id, song);
-    for (const songId of songIdsToDelete) pendingDeleteSongIds.add(songId);
-    for (const item of vocabToUpsert) pendingUpsertVocab.set(item.id, item);
-    for (const vocabId of vocabIdsToDelete) pendingDeleteVocabIds.add(vocabId);
-    if (shouldSyncPrefs) pendingPreferencesDirty = true;
+    // 僅在仍是同一位使用者且佇列無更新的變更時回填，避免覆蓋較新修改或刪除
+    if (activeSyncUserId === userId) {
+      for (const song of songsToUpsert) {
+        if (!pendingUpsertSongs.has(song.id) && !pendingDeleteSongIds.has(song.id)) {
+          pendingUpsertSongs.set(song.id, song);
+        }
+      }
+      for (const songId of songIdsToDelete) {
+        if (!pendingUpsertSongs.has(songId)) {
+          pendingDeleteSongIds.add(songId);
+        }
+      }
+      for (const item of vocabToUpsert) {
+        if (!pendingUpsertVocab.has(item.id) && !pendingDeleteVocabIds.has(item.id)) {
+          pendingUpsertVocab.set(item.id, item);
+        }
+      }
+      for (const vocabId of vocabIdsToDelete) {
+        if (!pendingUpsertVocab.has(vocabId)) {
+          pendingDeleteVocabIds.add(vocabId);
+        }
+      }
+      if (shouldSyncPrefs) {
+        pendingPreferencesDirty = true;
+      }
 
-    useAuthStore.setState({
-      syncStatus: "error",
-      syncError: error instanceof Error ? error.message : "雲端同步失敗，請稍後重試。",
-    });
+      useAuthStore.setState({
+        syncStatus: "error",
+        syncError: error instanceof Error ? error.message : "雲端同步失敗，請稍後重試。",
+      });
+    }
   }
+}
+
+async function flushPendingSync(): Promise<void> {
+  if (!activeSyncUserId) return;
+
+  if (syncTimerId !== null) {
+    window.clearTimeout(syncTimerId);
+    syncTimerId = null;
+  }
+
+  if (inFlightFlushPromise) {
+    needsFollowUpFlush = true;
+    await inFlightFlushPromise;
+    return;
+  }
+
+  inFlightFlushPromise = (async () => {
+    try {
+      do {
+        needsFollowUpFlush = false;
+        await runFlushCycle();
+      } while (needsFollowUpFlush && activeSyncUserId);
+    } finally {
+      inFlightFlushPromise = null;
+    }
+  })();
+
+  await inFlightFlushPromise;
 }
 
 function schedulePendingSync(): void {
@@ -243,10 +300,14 @@ function stopStoreSyncSubscription(): void {
 }
 
 async function hydrateAndSyncUser(userId: string): Promise<void> {
+  const currentGen = ++hydrateGeneration;
+  hydratedUserId = userId;
   useAuthStore.setState({ syncStatus: "syncing", syncError: null });
 
   try {
     const cloudSnapshot = await fetchCloudSnapshot(userId);
+    if (currentGen !== hydrateGeneration) return;
+
     const localState = useLearningStore.getState();
 
     const merged = mergeLocalAndCloudData(
@@ -288,6 +349,8 @@ async function hydrateAndSyncUser(userId: string): Promise<void> {
       await Promise.all(uploadTasks);
     }
 
+    if (currentGen !== hydrateGeneration) return;
+
     startStoreSyncSubscription(userId);
     useAuthStore.setState({
       syncStatus: "synced",
@@ -295,6 +358,8 @@ async function hydrateAndSyncUser(userId: string): Promise<void> {
       syncError: null,
     });
   } catch (error) {
+    if (currentGen !== hydrateGeneration) return;
+
     startStoreSyncSubscription(userId);
     useAuthStore.setState({
       syncStatus: "error",
@@ -321,22 +386,19 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
 
     const handleSessionUser = (nextUser: User | null) => {
       if (!isMounted) return;
-      const prevUserId = get().user?.id ?? null;
       const nextUserId = nextUser?.id ?? null;
 
       set({ user: nextUser, isAuthReady: true });
 
-      if (nextUserId && nextUserId !== prevUserId) {
+      if (nextUserId && nextUserId !== hydratedUserId) {
         void hydrateAndSyncUser(nextUserId);
-      } else if (!nextUserId && prevUserId) {
+      } else if (!nextUserId && hydratedUserId !== null) {
+        hydrateGeneration += 1;
+        hydratedUserId = null;
         stopStoreSyncSubscription();
         set({ syncStatus: "idle", lastSyncedAt: null, syncError: null });
       }
     };
-
-    void supabase.auth.getSession().then(({ data }) => {
-      handleSessionUser(data.session?.user ?? null);
-    });
 
     const {
       data: { subscription },
@@ -346,6 +408,8 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
 
     return () => {
       isMounted = false;
+      hydrateGeneration += 1;
+      hydratedUserId = null;
       subscription.unsubscribe();
       stopStoreSyncSubscription();
     };
@@ -368,7 +432,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
       }
 
       if (data.session?.user) {
-        set({ user: data.session.user });
+        // 由 onAuthStateChange 統一觸發 handleSessionUser 與初次雲端同步
         return { ok: true, message: "註冊成功，已自動登入並開始同步資料。" };
       }
 
@@ -391,7 +455,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
 
     set({ isAuthLoading: true });
     try {
-      const { data, error } = await supabase.auth.signInWithPassword({
+      const { error } = await supabase.auth.signInWithPassword({
         email: email.trim(),
         password,
       });
@@ -400,10 +464,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
         return { ok: false, message: formatAuthError(error.message) };
       }
 
-      if (data.session?.user) {
-        set({ user: data.session.user });
-      }
-
+      // 由 onAuthStateChange 統一觸發 handleSessionUser 與初次雲端同步
       return { ok: true, message: "登入成功，正在同步你的學習紀錄。" };
     } finally {
       set({ isAuthLoading: false });
@@ -413,8 +474,19 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
   signOut: async () => {
     if (!supabase) return;
     await flushPendingSync();
+    hydrateGeneration += 1;
+    hydratedUserId = null;
     stopStoreSyncSubscription();
     await supabase.auth.signOut();
+
+    // 登出後隔離前一位使用者的曲庫與單字，避免換帳號登入時誤合併上傳
+    isHydratingFromCloud = true;
+    try {
+      useLearningStore.getState().resetUserData();
+    } finally {
+      isHydratingFromCloud = false;
+    }
+
     set({
       user: null,
       syncStatus: "idle",
@@ -424,9 +496,9 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
   },
 
   syncNow: async () => {
-    const userId = get().user?.id;
-    if (!userId) return;
+    const currentUser = get().user;
+    if (!currentUser || !supabase) return;
     await flushPendingSync();
-    await hydrateAndSyncUser(userId);
+    await hydrateAndSyncUser(currentUser.id);
   },
 }));

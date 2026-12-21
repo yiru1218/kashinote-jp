@@ -4,7 +4,7 @@
 //* =========================================================================
 
 // #region ⚛️ React Core
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 // #endregion
 
 // #region 📦 Third-party
@@ -31,14 +31,35 @@ const SettingsView = () => {
   const llmSettings = useLearningStore((state) => state.llmSettings);
   const setThemeMode = useLearningStore((state) => state.setThemeMode);
   const updateLlmSettings = useLearningStore((state) => state.updateLlmSettings);
+
+  const isMountedRef = useRef(true);
+  const noticeTimerRef = useRef<number | null>(null);
+  const modelFetchAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      modelFetchAbortRef.current?.abort();
+      modelFetchAbortRef.current = null;
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+    };
+  }, []);
   // #endregion
 
   // #region 🌐 API Services
   const handleLoadGeminiModels = async () => {
+    modelFetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    modelFetchAbortRef.current = controller;
+
     setModelError("");
     setIsLoadingModels(true);
     try {
-      const models = await fetchGeminiModels(llmSettings.geminiApiKey);
+      const models = await fetchGeminiModels(llmSettings.geminiApiKey, controller.signal);
+      if (!isMountedRef.current || controller.signal.aborted) return;
       setAvailableModels(models);
       if (models.length === 0) {
         setModelError("這組 API Key 未回傳可用的 Gemini 模型。");
@@ -46,9 +67,15 @@ const SettingsView = () => {
         showSavedFeedback(`已載入 ${models.length} 個可用模型。`);
       }
     } catch (error) {
+      if (!isMountedRef.current || controller.signal.aborted) return;
       setModelError(error instanceof Error ? error.message : "查詢模型失敗。");
     } finally {
-      setIsLoadingModels(false);
+      if (modelFetchAbortRef.current === controller) {
+        modelFetchAbortRef.current = null;
+      }
+      if (isMountedRef.current) {
+        setIsLoadingModels(false);
+      }
     }
   };
   // #endregion
@@ -56,7 +83,15 @@ const SettingsView = () => {
   // #region ⚙️ Logic / Handlers
   const showSavedFeedback = (message: string) => {
     setSavedNotice(message);
-    window.setTimeout(() => setSavedNotice(""), 2400);
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = window.setTimeout(() => {
+      if (isMountedRef.current) {
+        setSavedNotice("");
+      }
+      noticeTimerRef.current = null;
+    }, 2400);
   };
 
   const providerOptions: SelectOption[] = [
@@ -224,7 +259,7 @@ const SettingsView = () => {
                     onClick={() => void handleLoadGeminiModels()}
                     disabled={isLoadingModels}
                   >
-                    <RefreshCw size={13} />
+                    <RefreshCw size={13} className={isLoadingModels ? "spin" : undefined} />
                     <span>{isLoadingModels ? "查詢中" : "查詢可用模型"}</span>
                   </button>
                 </div>
@@ -248,7 +283,7 @@ const SettingsView = () => {
                   onChange={(e) => updateLlmSettings({ geminiModel: e.target.value })}
                 />
                 {modelError && (
-                  <span className="field__hint" style={{ color: "var(--color-error)" }}>
+                  <span className="field__hint" role="alert" style={{ color: "var(--color-error)" }}>
                     {modelError}
                   </span>
                 )}

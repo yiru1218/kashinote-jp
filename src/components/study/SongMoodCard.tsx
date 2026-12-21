@@ -4,6 +4,7 @@
 //* =========================================================================
 
 // #region ⚛️ React Core
+import { memo } from "react";
 // #endregion
 
 // #region 📦 Third-party
@@ -24,7 +25,7 @@ interface SongMoodCardProps {
   onOpenSettings: () => void;
 }
 
-const SongMoodCard = ({
+const SongMoodCard = memo(({
   moodGuide,
   hasLyrics,
   hasApiKey,
@@ -134,6 +135,6 @@ const SongMoodCard = ({
     </div>
   );
   // #endregion
-};
+});
 
 export default SongMoodCard;

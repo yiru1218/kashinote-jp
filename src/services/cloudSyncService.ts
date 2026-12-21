@@ -17,6 +17,7 @@ interface DbSongRow {
   youtube_video_id: string | null;
   source_type: "demo" | "custom";
   lines: LyricLine[];
+  sync_offset_ms?: number | null;
   mood_guide: SongMoodGuide | null;
   created_at: string;
   updated_at: string;
@@ -40,24 +41,24 @@ interface DbVocabRow {
 
 interface DbPreferencesRow {
   user_id: string;
-  theme_mode: ThemeMode;
+  theme_mode: string;
   show_ruby: boolean;
   show_translation: boolean;
   updated_at?: string;
 }
 
-export interface CloudPreferences {
+interface CloudPreferences {
   themeMode: ThemeMode;
   displayOptions: DisplayOptions;
 }
 
-export interface CloudSnapshot {
+interface CloudSnapshot {
   songs: Song[];
   savedVocab: SavedVocabItem[];
   preferences: CloudPreferences | null;
 }
 
-export interface MergeResult {
+interface MergeResult {
   mergedSongs: Song[];
   mergedVocab: SavedVocabItem[];
   mergedPreferences: CloudPreferences;
@@ -66,23 +67,60 @@ export interface MergeResult {
   shouldUploadPreferences: boolean;
 }
 
+let hasWarnedMissingSyncOffsetColumn = false;
+
+function normalizeLyricLines(rawLines: unknown): LyricLine[] {
+  if (!Array.isArray(rawLines)) return [];
+
+  return rawLines
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+    .map((line, index) => ({
+      id: typeof line.id === "string" && line.id ? line.id : `line-${index}`,
+      startTimeMs:
+        typeof line.startTimeMs === "number" && Number.isFinite(line.startTimeMs)
+          ? line.startTimeMs
+          : undefined,
+      endTimeMs:
+        typeof line.endTimeMs === "number" && Number.isFinite(line.endTimeMs)
+          ? line.endTimeMs
+          : undefined,
+      syllables: Array.isArray(line.syllables) ? (line.syllables as LyricLine["syllables"]) : undefined,
+      originalText: typeof line.originalText === "string" ? line.originalText : "",
+      rubySegments: Array.isArray(line.rubySegments)
+        ? (line.rubySegments as LyricLine["rubySegments"])
+        : undefined,
+      translationZh: typeof line.translationZh === "string" ? line.translationZh : "",
+      tokens: Array.isArray(line.tokens) ? (line.tokens as LyricLine["tokens"]) : [],
+      grammarPoints: Array.isArray(line.grammarPoints)
+        ? (line.grammarPoints as LyricLine["grammarPoints"])
+        : [],
+      analyzed: Boolean(line.analyzed),
+    }));
+}
+
 function mapRowToSong(row: DbSongRow): Song {
+  const syncOffsetMs =
+    typeof row.sync_offset_ms === "number" && Number.isFinite(row.sync_offset_ms)
+      ? Math.max(-30000, Math.min(30000, Math.round(row.sync_offset_ms)))
+      : undefined;
+
   return {
     id: row.song_id,
-    title: row.title,
-    artist: row.artist,
+    title: typeof row.title === "string" ? row.title : "未命名歌曲",
+    artist: typeof row.artist === "string" ? row.artist : "未填寫歌手",
     youtubeUrl: row.youtube_url ?? undefined,
     youtubeVideoId: row.youtube_video_id ?? undefined,
-    sourceType: row.source_type,
-    lines: Array.isArray(row.lines) ? row.lines : [],
+    sourceType: row.source_type === "demo" ? "demo" : "custom",
+    lines: normalizeLyricLines(row.lines),
+    syncOffsetMs,
     moodGuide: row.mood_guide ?? undefined,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
 }
 
-function mapSongToRow(userId: string, song: Song): DbSongRow {
-  return {
+function mapSongToRow(userId: string, song: Song, includeSyncOffset: boolean): DbSongRow {
+  const baseRow: DbSongRow = {
     user_id: userId,
     song_id: song.id,
     title: song.title,
@@ -95,21 +133,27 @@ function mapSongToRow(userId: string, song: Song): DbSongRow {
     created_at: song.createdAt,
     updated_at: song.updatedAt,
   };
+
+  if (includeSyncOffset) {
+    baseRow.sync_offset_ms = song.syncOffsetMs ?? 0;
+  }
+
+  return baseRow;
 }
 
 function mapRowToVocab(row: DbVocabRow): SavedVocabItem {
   return {
     id: row.vocab_id,
-    surface: row.surface,
-    reading: row.reading,
-    baseForm: row.base_form,
-    partOfSpeech: row.part_of_speech,
-    meaningZh: row.meaning_zh,
+    surface: row.surface ?? "",
+    reading: row.reading ?? "",
+    baseForm: row.base_form ?? row.surface ?? "",
+    partOfSpeech: row.part_of_speech ?? "",
+    meaningZh: row.meaning_zh ?? "",
     jlptLevel: row.jlpt_level ?? undefined,
     sourceSongId: row.source_song_id ?? undefined,
     sourceLineId: row.source_line_id ?? undefined,
-    sourceSongTitle: row.source_song_title,
-    sourceLineText: row.source_line_text,
+    sourceSongTitle: row.source_song_title ?? "",
+    sourceLineText: row.source_line_text ?? "",
     savedAt: row.saved_at,
   };
 }
@@ -132,6 +176,16 @@ function mapVocabToRow(userId: string, item: SavedVocabItem): DbVocabRow {
   };
 }
 
+function isMissingSyncOffsetColumnError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const err = error as { code?: string; message?: string; details?: string };
+  const text = `${err.code ?? ""} ${err.message ?? ""} ${err.details ?? ""}`.toLowerCase();
+  return (
+    text.includes("sync_offset_ms") &&
+    (text.includes("42703") || text.includes("pgrst204") || text.includes("column") || text.includes("schema cache"))
+  );
+}
+
 function parseTimestamp(iso: string | undefined): number {
   if (!iso) return 0;
   const parsed = Date.parse(iso);
@@ -146,6 +200,10 @@ export function mergeLocalAndCloudData(
   },
   cloud: CloudSnapshot
 ): MergeResult {
+  // 判斷雲端帳號是否已有既有紀錄（包含曾同步過偏好設定），避免已刪除的預設示範曲再次復活
+  const isExistingCloudAccount =
+    cloud.songs.length > 0 || cloud.savedVocab.length > 0 || cloud.preferences !== null;
+
   // 1. 合併歌曲（相同 id 時以 updatedAt 較新者為準）
   const cloudSongMap = new Map(cloud.songs.map((song) => [song.id, song]));
   const mergedSongMap = new Map<string, Song>();
@@ -158,9 +216,13 @@ export function mergeLocalAndCloudData(
   for (const localSong of local.songs) {
     const cloudSong = cloudSongMap.get(localSong.id);
     if (!cloudSong) {
+      // 既有雲端帳號若已不含示範曲，視為使用者已刪除，登入合併時不再塞回
+      if (localSong.sourceType === "demo" && isExistingCloudAccount) {
+        continue;
+      }
+
       mergedSongMap.set(localSong.id, localSong);
-      // 只有使用者自訂歌曲，或已編輯/分析過的歌曲才主動上傳，避免空白帳號重複寫入預設範例
-      if (localSong.sourceType === "custom" || cloud.songs.length === 0) {
+      if (localSong.sourceType === "custom" || !isExistingCloudAccount) {
         songsToUpload.push(localSong);
       }
       continue;
@@ -249,10 +311,10 @@ export async function fetchCloudSnapshot(userId: string): Promise<CloudSnapshot>
   const prefsRow = prefsRes.data as DbPreferencesRow | null;
   const preferences: CloudPreferences | null = prefsRow
     ? {
-        themeMode: prefsRow.theme_mode,
+        themeMode: prefsRow.theme_mode === "dark" ? "dark" : "light",
         displayOptions: {
-          showRuby: prefsRow.show_ruby,
-          showTranslation: prefsRow.show_translation,
+          showRuby: Boolean(prefsRow.show_ruby),
+          showTranslation: Boolean(prefsRow.show_translation),
         },
       }
     : null;
@@ -262,24 +324,38 @@ export async function fetchCloudSnapshot(userId: string): Promise<CloudSnapshot>
 
 export async function upsertCloudSongs(userId: string, songs: Song[]): Promise<void> {
   if (!supabase || songs.length === 0) return;
-  const rows = songs.map((song) => mapSongToRow(userId, song));
+
+  const rows = songs.map((song) => mapSongToRow(userId, song, !hasWarnedMissingSyncOffsetColumn));
   const { error } = await supabase
     .from("user_songs")
     .upsert(rows, { onConflict: "user_id,song_id" });
-  if (error) throw error;
+
+  if (!error) return;
+
+  // 若 Supabase user_songs 尚未建立 sync_offset_ms 欄位，自動降級重試避免同步中斷
+  if (!hasWarnedMissingSyncOffsetColumn && isMissingSyncOffsetColumnError(error)) {
+    hasWarnedMissingSyncOffsetColumn = true;
+    console.warn(
+      "[KashiNote] user_songs 尚未包含 sync_offset_ms 欄位，已降級同步其餘欄位。請於 Supabase 執行：ALTER TABLE user_songs ADD COLUMN IF NOT EXISTS sync_offset_ms integer NOT NULL DEFAULT 0;"
+    );
+    const fallbackRows = songs.map((song) => mapSongToRow(userId, song, false));
+    const fallbackRes = await supabase
+      .from("user_songs")
+      .upsert(fallbackRows, { onConflict: "user_id,song_id" });
+    if (fallbackRes.error) throw fallbackRes.error;
+    return;
+  }
+
+  throw error;
 }
 
-export async function upsertCloudSong(userId: string, song: Song): Promise<void> {
-  await upsertCloudSongs(userId, [song]);
-}
-
-export async function deleteCloudSong(userId: string, songId: string): Promise<void> {
-  if (!supabase) return;
+export async function deleteCloudSongs(userId: string, songIds: string[]): Promise<void> {
+  if (!supabase || songIds.length === 0) return;
   const { error } = await supabase
     .from("user_songs")
     .delete()
     .eq("user_id", userId)
-    .eq("song_id", songId);
+    .in("song_id", songIds);
   if (error) throw error;
 }
 
@@ -295,20 +371,13 @@ export async function upsertCloudVocabItems(
   if (error) throw error;
 }
 
-export async function upsertCloudVocabItem(
-  userId: string,
-  item: SavedVocabItem
-): Promise<void> {
-  await upsertCloudVocabItems(userId, [item]);
-}
-
-export async function deleteCloudVocabItem(userId: string, vocabId: string): Promise<void> {
-  if (!supabase) return;
+export async function deleteCloudVocabItems(userId: string, vocabIds: string[]): Promise<void> {
+  if (!supabase || vocabIds.length === 0) return;
   const { error } = await supabase
     .from("user_vocab")
     .delete()
     .eq("user_id", userId)
-    .eq("vocab_id", vocabId);
+    .in("vocab_id", vocabIds);
   if (error) throw error;
 }
 

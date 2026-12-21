@@ -4,7 +4,7 @@
 //* =========================================================================
 
 // #region ⚛️ React Core
-import { useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 // #endregion
 
 // #region 📦 Third-party
@@ -13,7 +13,7 @@ import { Search, X } from "lucide-react";
 
 // #region 🏠 Local Assets & Components
 import { searchLrcLib, type LrcLibTrack } from "../../services/lrclibService";
-import { formatTimeMs } from "../../utils/youtube";
+import { formatDurationSec } from "../../services/youtubeMetaService";
 // #endregion
 
 interface LrcLibSearchPanelProps {
@@ -40,6 +40,16 @@ const LrcLibSearchPanel = ({
   // #endregion
 
   // #region 🎣 Hooks
+  const searchSeqRef = useRef(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      searchSeqRef.current += 1;
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+    };
+  }, []);
   // #endregion
 
   // #region 🌐 API Services
@@ -50,20 +60,30 @@ const LrcLibSearchPanel = ({
       return;
     }
 
+    const seq = searchSeqRef.current + 1;
+    searchSeqRef.current = seq;
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     setErrorMessage("");
     setIsLoading(true);
     setHasSearched(true);
 
     try {
-      const tracks = await searchLrcLib(trimmed);
+      const tracks = await searchLrcLib(trimmed, { signal: controller.signal });
+      if (searchSeqRef.current !== seq || controller.signal.aborted) return;
       setResults(tracks);
     } catch (error) {
+      if (searchSeqRef.current !== seq || controller.signal.aborted) return;
       setErrorMessage(
         error instanceof Error ? error.message : "搜尋時發生未知錯誤。"
       );
       setResults([]);
     } finally {
-      setIsLoading(false);
+      if (searchSeqRef.current === seq) {
+        setIsLoading(false);
+      }
     }
   };
   // #endregion
@@ -97,6 +117,7 @@ const LrcLibSearchPanel = ({
         <input
           type="search"
           className="input"
+          aria-label="搜尋 LRCLIB 歌詞關鍵字"
           placeholder="輸入歌名或歌手（例如：Lemon 米津玄師）"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -144,7 +165,7 @@ const LrcLibSearchPanel = ({
               <div className="lrclib-row__meta">
                 {track.duration !== undefined && (
                   <span className="tag tag--out num">
-                    {formatTimeMs(track.duration * 1000)}
+                    {formatDurationSec(track.duration)}
                   </span>
                 )}
                 <span className={track.syncedLyrics ? "tag tag--in" : "tag tag--out"}>

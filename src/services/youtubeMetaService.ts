@@ -1,13 +1,14 @@
 import { loadYouTubeIframeApi } from "../hooks/useYouTubePlayer";
 import type { LrcLibTrack } from "./lrclibService";
 
-export interface YouTubeTrackMeta {
+interface YouTubeTrackMeta {
   rawTitle: string;
   title: string;
   artist: string;
 }
 
 export const DURATION_MATCH_TOLERANCE_SEC = 5;
+const OEMBED_TIMEOUT_MS = 8000;
 
 const NOISE_PHRASE_PATTERN =
   /\b(official\s*music\s*video|official\s*video|official\s*audio|official\s*lyric\s*video|lyric\s*video|music\s*video|full\s*ver\.?|tv\s*size|short\s*ver\.?|mv|pv|hd|4k)\b/gi;
@@ -39,10 +40,12 @@ function cleanTextSegment(input: string): string {
  */
 export function parseYouTubeMusicTitle(rawTitle: string, rawAuthor: string): YouTubeTrackMeta {
   const fallbackArtist = cleanChannelName(rawAuthor);
-  const cleanedFull = cleanTextSegment(rawTitle);
+  // 先清除外層雜訊括號，避免誤將前綴宣傳標籤當作歌名
+  const denoisedTitle = rawTitle.replace(NOISE_BRACKET_PATTERN, " ").replace(/\s{2,}/g, " ").trim();
+  const cleanedFull = cleanTextSegment(denoisedTitle);
 
   // 1. 優先偵測日式書名號「...」或『...』
-  const jpQuoteMatch = rawTitle.match(/^([^「『]*)[「『]([^」』]+)[」』]/);
+  const jpQuoteMatch = denoisedTitle.match(/^([^「『]*)[「『]([^」』]+)[」』]/);
   if (jpQuoteMatch) {
     const beforeQuote = cleanTextSegment(jpQuoteMatch[1]).replace(/[-–—:：]+$/, "").trim();
     const insideQuote = cleanTextSegment(jpQuoteMatch[2]);
@@ -81,7 +84,10 @@ export function parseYouTubeMusicTitle(rawTitle: string, rawAuthor: string): You
 /**
  * 透過公開 oEmbed API 取得 YouTube 影片標題與頻道名（免 API Key）
  */
-export async function fetchYouTubeMetadata(videoId: string): Promise<YouTubeTrackMeta> {
+export async function fetchYouTubeMetadata(
+  videoId: string,
+  signal?: AbortSignal
+): Promise<YouTubeTrackMeta> {
   const watchUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
   const endpoints = [
     `https://noembed.com/embed?url=${encodeURIComponent(watchUrl)}`,
@@ -90,9 +96,19 @@ export async function fetchYouTubeMetadata(videoId: string): Promise<YouTubeTrac
 
   let lastError: Error | null = null;
   for (const endpoint of endpoints) {
+    if (signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const timeoutId = window.setTimeout(() => controller.abort(), OEMBED_TIMEOUT_MS);
+
     try {
       const response = await fetch(endpoint, {
         headers: { Accept: "application/json" },
+        signal: controller.signal,
       });
       if (!response.ok) {
         lastError = new Error(`HTTP ${response.status}`);
@@ -109,7 +125,11 @@ export async function fetchYouTubeMetadata(videoId: string): Promise<YouTubeTrac
       }
       return parseYouTubeMusicTitle(data.title, data.author_name ?? "");
     } catch (error) {
+      if (signal?.aborted) throw error;
       lastError = error instanceof Error ? error : new Error("網路連線失敗");
+    } finally {
+      window.clearTimeout(timeoutId);
+      signal?.removeEventListener("abort", onAbort);
     }
   }
 
@@ -119,13 +139,41 @@ export async function fetchYouTubeMetadata(videoId: string): Promise<YouTubeTrac
 }
 
 /**
- * 透過 YouTube IFrame API 在背景讀取影片總長度（秒），免 API Key；若失敗或逾時回傳 null
+ * 透過 YouTube IFrame API 在背景讀取影片總長度（秒），免 API Key；含完整逾時與取消保護
  */
-export async function fetchYouTubeDurationSec(videoId: string, timeoutMs = 4500): Promise<number | null> {
+export async function fetchYouTubeDurationSec(
+  videoId: string,
+  timeoutMs = 4500,
+  signal?: AbortSignal
+): Promise<number | null> {
   if (typeof window === "undefined" || typeof document === "undefined") return null;
+  if (signal?.aborted) return null;
 
-  await loadYouTubeIframeApi();
+  const deadline = Date.now() + timeoutMs;
+
+  // 將 loadYouTubeIframeApi 納入逾時保護，避免網路阻擋時永久卡死匯入流程
+  try {
+    await Promise.race([
+      loadYouTubeIframeApi(),
+      new Promise<never>((_, reject) => {
+        const onAbort = () => {
+          window.clearTimeout(t);
+          reject(new Error("aborted"));
+        };
+        const t = window.setTimeout(() => {
+          signal?.removeEventListener("abort", onAbort);
+          reject(new Error("timeout"));
+        }, timeoutMs);
+        signal?.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+  } catch {
+    return null;
+  }
+
+  if (signal?.aborted) return null;
   const ytApi = window.YT;
+  const remainingMs = Math.max(800, deadline - Date.now());
   if (!ytApi?.Player) return null;
 
   return new Promise<number | null>((resolve) => {
@@ -143,14 +191,15 @@ export async function fetchYouTubeDurationSec(videoId: string, timeoutMs = 4500)
     host.appendChild(mountNode);
 
     let settled = false;
-    let player: { getDuration: () => number; destroy: () => void } | null = null;
+    let player: { getDuration?: () => number; destroy?: () => void } | null = null;
 
     const cleanup = (result: number | null) => {
       if (settled) return;
       settled = true;
       window.clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       try {
-        player?.destroy();
+        player?.destroy?.();
       } catch {
         // 忽略清理階段錯誤
       }
@@ -158,7 +207,10 @@ export async function fetchYouTubeDurationSec(videoId: string, timeoutMs = 4500)
       resolve(result);
     };
 
-    const timer = window.setTimeout(() => cleanup(null), timeoutMs);
+    const onAbort = () => cleanup(null);
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    const timer = window.setTimeout(() => cleanup(null), remainingMs);
 
     try {
       player = new ytApi.Player(mountNode, {
@@ -170,7 +222,7 @@ export async function fetchYouTubeDurationSec(videoId: string, timeoutMs = 4500)
         },
         events: {
           onReady: () => {
-            const rawDuration = player?.getDuration();
+            const rawDuration = player?.getDuration?.();
             if (typeof rawDuration === "number" && Number.isFinite(rawDuration) && rawDuration > 0) {
               cleanup(Math.round(rawDuration));
             } else {
