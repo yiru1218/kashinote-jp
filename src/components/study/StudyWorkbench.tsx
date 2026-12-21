@@ -98,6 +98,7 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
     isMuted,
     seekTo,
     togglePlay,
+    pause,
     setPlaybackRate,
     toggleMute,
     getExactCurrentTimeMs,
@@ -207,6 +208,37 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
     currentTimeMs,
     effectiveSyncOffsetMs,
     seekTo,
+  ]);
+
+  // 檢視單字或文法時，等目前這句唱完後自動暫停播放（單句循環模式除外）
+  useEffect(() => {
+    if (
+      !isInspectingAnnotation ||
+      isLoopLine ||
+      !isPlaying ||
+      isSyncMode ||
+      !song?.youtubeVideoId ||
+      !isReady ||
+      selectedLine?.startTimeMs === undefined ||
+      loopEndMs === null
+    ) {
+      return;
+    }
+
+    if (currentTimeMs >= loopEndMs - 50) {
+      pause();
+    }
+  }, [
+    isInspectingAnnotation,
+    isLoopLine,
+    isPlaying,
+    isSyncMode,
+    song?.youtubeVideoId,
+    isReady,
+    selectedLine,
+    loopEndMs,
+    currentTimeMs,
+    pause,
   ]);
 
   useEffect(() => {

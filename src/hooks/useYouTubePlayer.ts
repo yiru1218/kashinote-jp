@@ -190,6 +190,10 @@ export function useYouTubePlayer(videoId?: string) {
     }
   }, [isPlaying]);
 
+  const pause = useCallback(() => {
+    playerRef.current?.pauseVideo();
+  }, []);
+
   const setPlaybackRate = useCallback((rate: number) => {
     const player = playerRef.current;
     setPlaybackRateState(rate);
@@ -233,6 +237,7 @@ export function useYouTubePlayer(videoId?: string) {
     seekTo,
     seekBy,
     togglePlay,
+    pause,
     setPlaybackRate,
     toggleMute,
     getExactCurrentTimeMs,
