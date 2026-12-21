@@ -185,7 +185,7 @@ const AnalysisPanel = memo(({
               isPausedByInspect && !isPlaying ? (
                 <span className="tag tag--inspect-pause" role="status">
                   <Pause size={11} />
-                  <span>檢視暫停・移開繼續</span>
+                  <span>檢視暫停中</span>
                 </span>
               ) : (
                 <span className="tag tag--accent-soft">

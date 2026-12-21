@@ -44,7 +44,7 @@ type RenderSegment =
   | { type: "span"; span: AnnotatedSpan }
   | { type: "grammar-run"; spans: AnnotatedSpan[]; grammarIndices: number[]; key: string };
 
-const MOBILE_MEDIA_QUERY = "(max-width: 48rem)";
+const MOBILE_MEDIA_QUERY = "(max-width: 48rem), (hover: none) and (pointer: coarse)";
 
 const AnnotatedSentence = memo(({
   originalText,

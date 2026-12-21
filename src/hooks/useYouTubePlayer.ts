@@ -10,6 +10,7 @@ interface YouTubePlayerInstance {
   mute?: () => void;
   unMute?: () => void;
   isMuted?: () => boolean;
+  setSize?: (width: number, height: number) => void;
   destroy?: () => void;
 }
 
@@ -21,6 +22,8 @@ interface YouTubeNamespace {
   Player: new (
     element: HTMLElement | string,
     config: {
+      width?: string | number;
+      height?: string | number;
       videoId: string;
       playerVars?: Record<string, string | number>;
       events?: {
@@ -203,12 +206,34 @@ export function useYouTubePlayer(videoId?: string) {
     containerRef.current.innerHTML = "";
     containerRef.current.appendChild(mountNode);
 
+    const syncPlayerSize = () => {
+      const container = containerRef.current;
+      const player = playerRef.current;
+      if (!container || !player || typeof player.setSize !== "function") return;
+      const rect = container.getBoundingClientRect();
+      if (rect.width >= 32 && rect.height >= 32) {
+        player.setSize(Math.round(rect.width), Math.round(rect.height));
+      }
+    };
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver(() => {
+        if (!cancelled && isReadyRef.current) {
+          syncPlayerSize();
+        }
+      });
+      resizeObserver.observe(containerRef.current);
+    }
+
     loadYouTubeIframeApi()
       .then(() => {
         if (cancelled || !window.YT?.Player) return;
 
         playerRef.current?.destroy?.();
         playerRef.current = new window.YT.Player(mountNode, {
+          width: "100%",
+          height: "100%",
           videoId,
           playerVars: {
             playsinline: 1,
@@ -221,6 +246,7 @@ export function useYouTubePlayer(videoId?: string) {
               isReadyRef.current = true;
               setIsReady(true);
               setPlayerError(null);
+              syncPlayerSize();
 
               const player = playerRef.current;
               const rawDur = player?.getDuration?.();
@@ -294,6 +320,8 @@ export function useYouTubePlayer(videoId?: string) {
 
     return () => {
       cancelled = true;
+      resizeObserver?.disconnect();
+      resizeObserver = null;
       try {
         playerRef.current?.destroy?.();
       } catch {

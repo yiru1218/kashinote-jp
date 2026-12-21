@@ -122,6 +122,7 @@ textarea {
   :root {
     --gutter: 16px;
     --gap-columns: 16px;
+    --text-display: 1.5rem;
   }
 }
 
