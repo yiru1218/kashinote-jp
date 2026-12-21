@@ -36,6 +36,7 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
   // #region 💾 Local State
   const [isSyncMode, setIsSyncMode] = useState(false);
   const [isLoopLine, setIsLoopLine] = useState(false);
+  const [isInspectingAnnotation, setIsInspectingAnnotation] = useState(false);
   const [isMoodDrawerOpen, setIsMoodDrawerOpen] = useState(false);
   const [isVideoCollapsed, setIsVideoCollapsed] = useState(false);
   const [analysisNotice, setAnalysisNotice] = useState("");
@@ -134,6 +135,7 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
 
   useEffect(() => {
     setIsLoopLine(false);
+    setIsInspectingAnnotation(false);
     setIsMoodDrawerOpen(false);
     setAnalysisNotice("");
   }, [song?.id]);
@@ -173,10 +175,10 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
   }, [song, selectedLineIndex, selectedLine, effectiveSyncOffsetMs]);
 
   useEffect(() => {
-    if (playingLineId && isPlaying && !isSyncMode && !isLoopLine) {
+    if (playingLineId && isPlaying && !isSyncMode && !isLoopLine && !isInspectingAnnotation) {
       setSelectedLineId(playingLineId);
     }
-  }, [playingLineId, isPlaying, isSyncMode, isLoopLine, setSelectedLineId]);
+  }, [playingLineId, isPlaying, isSyncMode, isLoopLine, isInspectingAnnotation, setSelectedLineId]);
 
   useEffect(() => {
     if (
@@ -823,9 +825,10 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
               playingLine ? () => setSelectedLineId(playingLine.id) : undefined
             }
             syncOffsetMs={effectiveSyncOffsetMs}
+            onInspectingChange={setIsInspectingAnnotation}
             onSeekTo={
               song.youtubeVideoId && isReady
-                ? (rawTimeMs) => seekTo(getAdjustedTimeMs(rawTimeMs))
+                ? (rawTimeMs) => seekTo(getAdjustedTimeMs(rawTimeMs), true)
                 : undefined
             }
             onToggleVocab={toggleVocab}

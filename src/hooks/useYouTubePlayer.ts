@@ -155,12 +155,15 @@ export function useYouTubePlayer(videoId?: string) {
     return () => window.clearInterval(timer);
   }, [isReady, isPlaying]);
 
-  const seekTo = useCallback((ms: number) => {
+  const seekTo = useCallback((ms: number, autoPlay = false) => {
     const player = playerRef.current;
     if (!player) return;
     const safeSeconds = Math.max(0, ms / 1000);
     player.seekTo(safeSeconds, true);
     setCurrentTimeMs(Math.round(safeSeconds * 1000));
+    if (autoPlay) {
+      player.playVideo();
+    }
   }, []);
 
   const seekBy = useCallback(

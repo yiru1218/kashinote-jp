@@ -36,6 +36,7 @@ interface AnalysisPanelProps {
   onToggleLoopLine?: () => void;
   onSelectPlayingLine?: () => void;
   onSeekTo?: (ms: number) => void;
+  onInspectingChange?: (isInspecting: boolean) => void;
   onToggleVocab: (
     token: LyricToken,
     songTitle: string,
@@ -67,6 +68,7 @@ const AnalysisPanel = ({
   onToggleLoopLine,
   onSelectPlayingLine,
   onSeekTo,
+  onInspectingChange,
   onToggleVocab,
   onAnalyzeAll,
   onOpenSettings,
@@ -202,6 +204,7 @@ const AnalysisPanel = ({
           grammarPoints={line.grammarPoints}
           showRuby={displayOptions.showRuby}
           isTokenSaved={isVocabSaved}
+          onInspectingChange={onInspectingChange}
           onToggleVocab={(token) =>
             onToggleVocab(token, songTitle, line.originalText, songId, line.id)
           }

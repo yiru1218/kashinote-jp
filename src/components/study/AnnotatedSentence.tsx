@@ -29,6 +29,7 @@ interface AnnotatedSentenceProps {
   showRuby: boolean;
   isTokenSaved: (token: LyricToken) => boolean;
   onToggleVocab: (token: LyricToken) => void;
+  onInspectingChange?: (isInspecting: boolean) => void;
 }
 
 type AnnotationMode = "all" | "token" | "grammar";
@@ -46,6 +47,7 @@ const AnnotatedSentence = ({
   showRuby,
   isTokenSaved,
   onToggleVocab,
+  onInspectingChange,
 }: AnnotatedSentenceProps) => {
   // #region 💾 Local State
   const [viewMode, setViewMode] = useState<AnnotationMode>("all");
@@ -64,6 +66,17 @@ const AnnotatedSentence = ({
     setHoveredGrammarIndex(null);
     setIsPinnedTooltip(false);
   }, [originalText]);
+
+  useEffect(() => {
+    const isInspecting = hoveredSpanKey !== null || hoveredGrammarIndex !== null;
+    onInspectingChange?.(isInspecting);
+  }, [hoveredSpanKey, hoveredGrammarIndex, onInspectingChange]);
+
+  useEffect(() => {
+    return () => {
+      onInspectingChange?.(false);
+    };
+  }, [onInspectingChange]);
 
   useEffect(() => {
     if (hoveredSpanKey === null && hoveredGrammarIndex === null) return;
