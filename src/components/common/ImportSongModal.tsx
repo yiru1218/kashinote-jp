@@ -490,6 +490,7 @@ const ImportSongModal = ({ onClose, onCreate }: ImportSongModalProps) => {
             <LrcLibSearchPanel
               defaultTitle={title}
               defaultArtist={artist}
+              targetDurationSec={videoDurationSec}
               onSelectTrack={handleApplyLrcTrack}
               onClose={() => setShowLrcSearch(false)}
             />

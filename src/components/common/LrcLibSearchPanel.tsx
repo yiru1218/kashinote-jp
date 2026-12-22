@@ -4,7 +4,7 @@
 //* =========================================================================
 
 // #region ⚛️ React Core
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 // #endregion
 
 // #region 📦 Third-party
@@ -13,19 +13,32 @@ import { Search, X } from "lucide-react";
 
 // #region 🏠 Local Assets & Components
 import { searchLrcLib, type LrcLibTrack } from "../../services/lrclibService";
-import { formatDurationSec } from "../../services/youtubeMetaService";
+import {
+  DURATION_MATCH_TOLERANCE_SEC,
+  formatDurationSec,
+  isTrackDurationMatched,
+  rankTracksByDuration,
+} from "../../services/youtubeMetaService";
 // #endregion
 
 interface LrcLibSearchPanelProps {
+  title?: string;
   defaultTitle?: string;
   defaultArtist?: string;
+  targetDurationSec?: number | null;
+  autoSearch?: boolean;
+  requireSynced?: boolean;
   onSelectTrack: (track: LrcLibTrack) => void;
   onClose?: () => void;
 }
 
 const LrcLibSearchPanel = ({
+  title = "從 LRCLIB 搜尋歌詞",
   defaultTitle = "",
   defaultArtist = "",
+  targetDurationSec = null,
+  autoSearch = false,
+  requireSynced = false,
   onSelectTrack,
   onClose,
 }: LrcLibSearchPanelProps) => {
@@ -43,6 +56,11 @@ const LrcLibSearchPanel = ({
   const searchSeqRef = useRef(0);
   const abortControllerRef = useRef<AbortController | null>(null);
 
+  const rankedResults = useMemo(
+    () => rankTracksByDuration(results, targetDurationSec).slice(0, 12),
+    [results, targetDurationSec]
+  );
+
   useEffect(() => {
     return () => {
       searchSeqRef.current += 1;
@@ -53,8 +71,8 @@ const LrcLibSearchPanel = ({
   // #endregion
 
   // #region 🌐 API Services
-  const runSearch = async () => {
-    const trimmed = query.trim();
+  const runSearch = useCallback(async (overrideQuery?: string) => {
+    const trimmed = (overrideQuery ?? query).trim();
     if (!trimmed) {
       setErrorMessage("請輸入歌名或歌手關鍵字。");
       return;
@@ -85,7 +103,17 @@ const LrcLibSearchPanel = ({
         setIsLoading(false);
       }
     }
-  };
+  }, [query]);
+
+  const runSearchRef = useRef(runSearch);
+  runSearchRef.current = runSearch;
+
+  useEffect(() => {
+    if (!autoSearch) return;
+    const initialQuery = [defaultTitle.trim(), defaultArtist.trim()].filter(Boolean).join(" ");
+    if (!initialQuery) return;
+    void runSearchRef.current(initialQuery);
+  }, [autoSearch, defaultTitle, defaultArtist]);
   // #endregion
 
   // #region ⚙️ Logic / Handlers
@@ -100,7 +128,14 @@ const LrcLibSearchPanel = ({
   return (
     <div id="lrclib-search-panel" className="well lrclib-panel">
       <div className="lrclib-panel__header">
-        <span className="section-heading__title">從 LRCLIB 搜尋歌詞</span>
+        <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+          <span className="section-heading__title">{title}</span>
+          {targetDurationSec !== null && targetDurationSec > 0 && (
+            <span className="tag tag--out num">
+              依片長 {formatDurationSec(targetDurationSec)} 排序
+            </span>
+          )}
+        </div>
         {onClose && (
           <button
             type="button"
@@ -150,37 +185,61 @@ const LrcLibSearchPanel = ({
         <p className="field__hint">
           找不到符合的歌詞。可以試著改用日文原名、羅馬字或只搜歌名，找不到再手動貼上。
         </p>
-      ) : results.length > 0 ? (
+      ) : rankedResults.length > 0 ? (
         <div className="ruled lrclib-results">
-          {results.map((track) => (
-            <div key={track.id} className="lrclib-row">
-              <div className="lrclib-row__info">
-                <div className="lrclib-row__title">{track.trackName}</div>
-                <div className="field__hint">
-                  {track.artistName}
-                  {track.albumName ? ` / ${track.albumName}` : ""}
+          {rankedResults.map((track, idx) => {
+            const matched = isTrackDurationMatched(track, targetDurationSec);
+            const diffSec =
+              targetDurationSec !== null && typeof track.duration === "number"
+                ? Math.round(Math.abs(track.duration - targetDurationSec))
+                : null;
+
+            return (
+              <div key={track.id} className="lrclib-row">
+                <div className="lrclib-row__info">
+                  <div className="lrclib-row__title">{track.trackName}</div>
+                  <div className="field__hint">
+                    {track.artistName}
+                    {track.albumName ? ` / ${track.albumName}` : ""}
+                  </div>
+                </div>
+
+                <div className="lrclib-row__meta">
+                  {track.duration !== undefined && (
+                    <span className="tag tag--out num">
+                      {formatDurationSec(track.duration)}
+                    </span>
+                  )}
+                  {targetDurationSec !== null &&
+                    (idx === 0 && diffSec !== null ? (
+                      <span className="tag tag--accent-soft">
+                        {matched ? "最接近" : `最接近 · 差 ${diffSec}s`}
+                      </span>
+                    ) : matched ? (
+                      <span className="tag tag--accent-soft">時長相符</span>
+                    ) : diffSec !== null && diffSec > DURATION_MATCH_TOLERANCE_SEC ? (
+                      <span className="tag tag--out num">差 {diffSec}s</span>
+                    ) : null)}
+                  <span className={track.syncedLyrics ? "tag tag--in" : "tag tag--out"}>
+                    {track.syncedLyrics ? "同步 LRC" : "純文字"}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn--sm"
+                    disabled={requireSynced && !track.syncedLyrics}
+                    title={
+                      requireSynced && !track.syncedLyrics
+                        ? "此版本為純文字，不含時間軸"
+                        : undefined
+                    }
+                    onClick={() => onSelectTrack(track)}
+                  >
+                    套用
+                  </button>
                 </div>
               </div>
-
-              <div className="lrclib-row__meta">
-                {track.duration !== undefined && (
-                  <span className="tag tag--out num">
-                    {formatDurationSec(track.duration)}
-                  </span>
-                )}
-                <span className={track.syncedLyrics ? "tag tag--in" : "tag tag--out"}>
-                  {track.syncedLyrics ? "同步 LRC" : "純文字"}
-                </span>
-                <button
-                  type="button"
-                  className="btn btn--sm"
-                  onClick={() => onSelectTrack(track)}
-                >
-                  套用
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       ) : null}
     </div>

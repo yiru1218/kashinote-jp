@@ -101,7 +101,7 @@ function normalizeLyricLines(rawLines: unknown): LyricLine[] {
 function mapRowToSong(row: DbSongRow): Song {
   const syncOffsetMs =
     typeof row.sync_offset_ms === "number" && Number.isFinite(row.sync_offset_ms)
-      ? Math.max(-30000, Math.min(30000, Math.round(row.sync_offset_ms)))
+      ? Math.max(-60000, Math.min(60000, Math.round(row.sync_offset_ms)))
       : undefined;
 
   return {

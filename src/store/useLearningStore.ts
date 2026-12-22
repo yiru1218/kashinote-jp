@@ -303,7 +303,7 @@ export const useLearningStore = create<LearningState>()(
 
       updateSongSyncOffset: (songId, syncOffsetMs) =>
         set((state) => {
-          const clampedOffset = Math.max(-30000, Math.min(30000, Math.round(syncOffsetMs)));
+          const clampedOffset = Math.max(-60000, Math.min(60000, Math.round(syncOffsetMs)));
           return {
             songs: state.songs.map((song) =>
               song.id === songId

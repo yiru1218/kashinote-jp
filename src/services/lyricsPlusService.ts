@@ -589,26 +589,40 @@ export function mergeWordTimingsIntoLines(
     if (lineSyllables.length === 0) return line;
     matchedCount += 1;
     matchedIndices.add(lineIdx);
+    const fetchedLineStartMs = lineSyllables[0].startTimeMs;
     if (line.startTimeMs !== undefined) {
-      timeDeltas.push(lineSyllables[0].startTimeMs - line.startTimeMs);
+      timeDeltas.push(fetchedLineStartMs - line.startTimeMs);
+      // 若原句已有時間軸，保留原句起唱時間，僅將 LyricsPlus 句內逐字相對節奏錨定到原句 startTimeMs
+      const localShiftMs = line.startTimeMs - fetchedLineStartMs;
+      const anchoredSyllables = lineSyllables.map((syl) => {
+        const start = Math.max(0, Math.round(syl.startTimeMs + localShiftMs));
+        const end = Math.max(start + 40, Math.round(syl.endTimeMs + localShiftMs));
+        return { ...syl, startTimeMs: start, endTimeMs: end };
+      });
+      return {
+        ...line,
+        startTimeMs: line.startTimeMs,
+        endTimeMs: anchoredSyllables[anchoredSyllables.length - 1].endTimeMs,
+        syllables: anchoredSyllables,
+      };
     }
 
     return {
       ...line,
-      startTimeMs: lineSyllables[0].startTimeMs,
+      startTimeMs: fetchedLineStartMs,
       endTimeMs: lineSyllables[lineSyllables.length - 1].endTimeMs,
       syllables: lineSyllables,
     };
   });
 
-  // 計算第一階段高信心錨點的中位數偏移，校正 MV 片頭前奏差異
+  // 計算第一階段高信心錨點的中位數偏移，僅供第二階段搜尋模糊候選視窗使用
   let medianDeltaMs = 0;
   if (timeDeltas.length > 0) {
     const sorted = [...timeDeltas].sort((a, b) => a - b);
     medianDeltaMs = sorted[Math.floor(sorted.length / 2)];
   }
 
-  // 第二階段：以偏移校正後的時間窗做模糊補齊（不重複配對同一個 fetchedLine）
+  // 第二階段：以偏移校正後的時間窗做模糊補齊（保留原句 startTimeMs，僅參考候選的句長）
   const usedFetchedIndices = new Set<number>();
   const fuzzyPass = exactPass.map((line, lineIdx) => {
     if (matchedIndices.has(lineIdx) || line.startTimeMs === undefined) return line;
@@ -649,69 +663,89 @@ export function mergeWordTimingsIntoLines(
     usedFetchedIndices.add(bestCandIndex);
     matchedCount += 1;
     matchedIndices.add(lineIdx);
-    timeDeltas.push(bestCand.startTimeMs - line.startTimeMs);
+    const candDurationMs = Math.max(400, bestCand.endTimeMs - bestCand.startTimeMs);
+    const anchoredEndMs = line.startTimeMs + candDurationMs;
 
     return {
       ...line,
-      startTimeMs: bestCand.startTimeMs,
-      endTimeMs: bestCand.endTimeMs,
+      startTimeMs: line.startTimeMs,
+      endTimeMs: anchoredEndMs,
       syllables: [
         {
           text: line.originalText,
-          startTimeMs: bestCand.startTimeMs,
-          endTimeMs: bestCand.endTimeMs,
+          startTimeMs: line.startTimeMs,
+          endTimeMs: anchoredEndMs,
         },
       ],
     };
   });
 
-  // 第三階段：若有足夠錨點，依中位數偏移推算剩餘已打軸句的平順區間
-  if (matchedCount >= 3) {
-    if (timeDeltas.length > 0) {
-      const sorted = [...timeDeltas].sort((a, b) => a - b);
-      medianDeltaMs = sorted[Math.floor(sorted.length / 2)];
+  // 第三階段：若有足夠錨點，為剩餘已有時間軸但未配對到的句子補上平順區間（維持原 startTimeMs 不動）
+  const completedLines =
+    matchedCount >= 3
+      ? fuzzyPass.map((line, idx) => {
+          if (matchedIndices.has(idx) || line.startTimeMs === undefined) return line;
+
+          const start = line.startTimeMs;
+          let end = start + 3200;
+
+          for (let j = idx + 1; j < fuzzyPass.length; j += 1) {
+            const nextStart = fuzzyPass[j].startTimeMs;
+            if (nextStart !== undefined && nextStart > start + 250) {
+              end = Math.min(start + 8000, nextStart - 80);
+              break;
+            }
+          }
+
+          if (end <= start + 150) {
+            end = start + 1800;
+          }
+
+          matchedCount += 1;
+          return {
+            ...line,
+            startTimeMs: start,
+            endTimeMs: end,
+            syllables: [
+              {
+                text: line.originalText,
+                startTimeMs: start,
+                endTimeMs: end,
+              },
+            ],
+          };
+        })
+      : fuzzyPass;
+
+  // 防重疊校正：確保每句 endTimeMs 與逐字結束時間不超過下一句起唱時間
+  const clampedLines = completedLines.map((line, idx) => {
+    if (line.startTimeMs === undefined || line.endTimeMs === undefined) return line;
+    let nextStartMs: number | undefined;
+    for (let j = idx + 1; j < completedLines.length; j += 1) {
+      if (completedLines[j].startTimeMs !== undefined) {
+        nextStartMs = completedLines[j].startTimeMs;
+        break;
+      }
+    }
+    if (nextStartMs === undefined || line.endTimeMs <= nextStartMs - 40) {
+      return line;
     }
 
-    const finalLines = fuzzyPass.map((line, idx) => {
-      if (matchedIndices.has(idx) || line.startTimeMs === undefined) return line;
+    const maxEndMs = Math.max(line.startTimeMs + 120, nextStartMs - 40);
+    return {
+      ...line,
+      endTimeMs: maxEndMs,
+      syllables: line.syllables?.map((syl) => {
+        const clampedStart = Math.min(syl.startTimeMs, maxEndMs - 40);
+        const clampedEnd = Math.min(syl.endTimeMs, maxEndMs);
+        return {
+          ...syl,
+          startTimeMs: Math.max(line.startTimeMs ?? 0, clampedStart),
+          endTimeMs: Math.max(Math.max(line.startTimeMs ?? 0, clampedStart) + 40, clampedEnd),
+        };
+      }),
+    };
+  });
 
-      const estimatedStart = Math.max(0, Math.round(line.startTimeMs + medianDeltaMs));
-      let estimatedEnd = estimatedStart + 3200;
-
-      for (let j = idx + 1; j < fuzzyPass.length; j += 1) {
-        const nextLine = fuzzyPass[j];
-        if (nextLine.startTimeMs !== undefined) {
-          const nextStart = matchedIndices.has(j)
-            ? nextLine.startTimeMs
-            : Math.max(0, Math.round(nextLine.startTimeMs + medianDeltaMs));
-          if (nextStart > estimatedStart + 250) {
-            estimatedEnd = Math.min(estimatedStart + 8000, nextStart - 80);
-            break;
-          }
-        }
-      }
-
-      if (estimatedEnd <= estimatedStart + 150) {
-        estimatedEnd = estimatedStart + 1800;
-      }
-
-      matchedCount += 1;
-      return {
-        ...line,
-        startTimeMs: estimatedStart,
-        endTimeMs: estimatedEnd,
-        syllables: [
-          {
-            text: line.originalText,
-            startTimeMs: estimatedStart,
-            endTimeMs: estimatedEnd,
-          },
-        ],
-      };
-    });
-
-    return { lines: finalLines, matchedCount };
-  }
-
-  return { lines: fuzzyPass, matchedCount };
+  return { lines: clampedLines, matchedCount };
 }

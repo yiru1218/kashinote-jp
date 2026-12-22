@@ -8,7 +8,7 @@ import { memo, useSyncExternalStore, type CSSProperties, type FormEvent, type Re
 // #endregion
 
 // #region 📦 Third-party
-import { Disc3, Pause, Play, Video, VideoOff, Volume2, VolumeX } from "lucide-react";
+import { Crosshair, Disc3, Pause, Play, Video, VideoOff, Volume2, VolumeX } from "lucide-react";
 // #endregion
 
 // #region 🏠 Local Assets & Components
@@ -38,8 +38,8 @@ interface PlayerDeckProps {
   onToggleVideoCollapsed: () => void;
   onToggleMute: () => void;
   onClearTimestamps: () => void;
-  onAdjustSyncOffset: (deltaMs: number) => void;
   onResetSyncOffset: () => void;
+  onAlignCurrentLine?: () => void;
   onQuickYoutubeUrlChange: (value: string) => void;
   onAttachYouTube: () => void;
 }
@@ -73,8 +73,8 @@ const PlayerDeck = memo(({
   onToggleVideoCollapsed,
   onToggleMute,
   onClearTimestamps,
-  onAdjustSyncOffset,
   onResetSyncOffset,
+  onAlignCurrentLine,
   onQuickYoutubeUrlChange,
   onAttachYouTube,
 }: PlayerDeckProps) => {
@@ -208,9 +208,9 @@ const PlayerDeck = memo(({
               </div>
 
               {syncedCount > 0 && !isSyncMode && (
-                <div className="player-sync-bar" aria-label="歌詞換句時間微調">
+                <div className="player-sync-bar" aria-label="時間軸對齊">
                   <div className="player-sync-bar__meta">
-                    <span className="player-sync-bar__label">換句微調</span>
+                    <span className="player-sync-bar__label">時間軸偏移</span>
                     <button
                       type="button"
                       className={
@@ -229,39 +229,19 @@ const PlayerDeck = memo(({
                       {formatSyncOffsetLabel(syncOffsetMs)}
                     </button>
                   </div>
-                  <div className="player-sync-bar__steps" role="group" aria-label="調整歌詞換句偏移量">
-                    <button
-                      type="button"
-                      className="player-sync-bar__btn num"
-                      onClick={() => onAdjustSyncOffset(-500)}
-                      title="提前 0.5 秒換句"
-                    >
-                      -0.5
-                    </button>
-                    <button
-                      type="button"
-                      className="player-sync-bar__btn num"
-                      onClick={() => onAdjustSyncOffset(-100)}
-                      title="提前 0.1 秒換句"
-                    >
-                      -0.1
-                    </button>
-                    <button
-                      type="button"
-                      className="player-sync-bar__btn num"
-                      onClick={() => onAdjustSyncOffset(100)}
-                      title="延後 0.1 秒換句"
-                    >
-                      +0.1
-                    </button>
-                    <button
-                      type="button"
-                      className="player-sync-bar__btn num"
-                      onClick={() => onAdjustSyncOffset(500)}
-                      title="延後 0.5 秒換句"
-                    >
-                      +0.5
-                    </button>
+                  <div className="player-sync-bar__steps">
+                    {onAlignCurrentLine && (
+                      <button
+                        type="button"
+                        className="player-sync-bar__btn player-sync-bar__btn--align"
+                        onClick={onAlignCurrentLine}
+                        disabled={!isReady}
+                        title="將目前選取句的起唱時間對齊到現在播放秒數（整首同步平移）"
+                      >
+                        <Crosshair size={12} aria-hidden="true" />
+                        <span>對齊此句</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               )}

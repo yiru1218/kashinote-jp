@@ -73,7 +73,7 @@ export async function searchLrcLib(
         const bSynced = b.syncedLyrics ? 1 : 0;
         return bSynced - aSynced;
       })
-      .slice(0, 12);
+      .slice(0, 25);
   } finally {
     window.clearTimeout(timeoutId);
     externalSignal?.removeEventListener("abort", onExternalAbort);

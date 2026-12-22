@@ -1847,6 +1847,27 @@
   transform: translateY(1px);
 }
 
+.player-sync-bar__btn--align {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 2px;
+  border-color: color-mix(in oklch, var(--color-accent) 45%, var(--color-rule-2));
+  color: var(--color-accent-soft-ink);
+  background: var(--color-accent-soft);
+}
+
+.player-sync-bar__btn--align:hover:not(:disabled) {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-accent-ink);
+}
+
+.player-sync-bar__btn--align:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 /* Sync Mode Banner */
 .sync-banner {
   display: flex;

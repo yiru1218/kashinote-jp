@@ -39,6 +39,7 @@ import {
   fetchLyricsPlusLyrics,
   mergeWordTimingsIntoLines,
 } from "../../services/lyricsPlusService";
+import { formatDurationSec } from "../../services/youtubeMetaService";
 import { useLearningStore, type LineTimingPatch } from "../../store/useLearningStore";
 import type { LyricLine } from "../../types/song";
 import { parseLyricsInput } from "../../utils/lrcParser";
@@ -128,6 +129,7 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
   const [quickYoutubeUrl, setQuickYoutubeUrl] = useState("");
   const [youtubeError, setYoutubeError] = useState("");
   const [showQuickLrcSearch, setShowQuickLrcSearch] = useState(false);
+  const [showReselectTimingPanel, setShowReselectTimingPanel] = useState(false);
   const [isEditingMeta, setIsEditingMeta] = useState(false);
   const [editTitle, setEditTitle] = useState("");
   const [editArtist, setEditArtist] = useState("");
@@ -288,6 +290,7 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
     setQuickLyrics("");
     setQuickYoutubeUrl("");
     setShowQuickLrcSearch(false);
+    setShowReselectTimingPanel(false);
     setIsEditingMeta(false);
     playingLineIdRef.current = null;
     setPlayingLineId(null);
@@ -745,18 +748,23 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
     [song, selectedLineIndex, handleNavigateLine]
   );
 
-  const handleAdjustSyncOffset = useCallback(
-    (deltaMs: number) => {
-      if (!song) return;
-      updateSongSyncOffset(song.id, syncOffsetMs + deltaMs);
-    },
-    [song, syncOffsetMs, updateSongSyncOffset]
-  );
-
   const handleResetSyncOffset = useCallback(() => {
     if (!song || syncOffsetMs === 0) return;
     updateSongSyncOffset(song.id, 0);
   }, [song, syncOffsetMs, updateSongSyncOffset]);
+
+  const handleAlignCurrentLine = useCallback(() => {
+    if (!song || !selectedLine || selectedLine.startTimeMs === undefined) return;
+    const nowMs = getExactCurrentTimeMs();
+    const nextOffsetMs = Math.max(-60000, Math.min(60000, Math.round(nowMs - selectedLine.startTimeMs)));
+    updateSongSyncOffset(song.id, nextOffsetMs);
+    const sign = nextOffsetMs >= 0 ? "+" : "-";
+    const secText = `${sign}${(Math.abs(nextOffsetMs) / 1000).toFixed(1)}s`;
+    showAnalysisNotice(
+      `已將整首時間軸對齊目前句（偏移 ${secText}，點偏移值可隨時歸零）。`,
+      song.id
+    );
+  }, [song, selectedLine, getExactCurrentTimeMs, updateSongSyncOffset, showAnalysisNotice]);
 
   const handleCyclePlaybackRate = useCallback(() => {
     const rates = [1, 0.85, 0.75];
@@ -852,6 +860,47 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
     setSelectedLineId(parsed[0].id);
     setQuickLyrics("");
     setShowQuickLrcSearch(false);
+  };
+
+  const handleReselectLrcTiming = (track: LrcLibTrack) => {
+    if (!song || !track.syncedLyrics) return;
+    const parsed = parseLyricsInput(track.syncedLyrics);
+    if (parsed.length === 0) return;
+
+    // 依正規化原文保留既有已解析的單字、文法、振假名與中文翻譯，避免重選時間軸洗掉解析成果
+    const existingByText = new Map<string, LyricLine>();
+    for (const line of song.lines) {
+      if (!line.analyzed) continue;
+      const key = line.originalText.trim().replace(/\s+/g, " ");
+      if (key && !existingByText.has(key)) {
+        existingByText.set(key, line);
+      }
+    }
+
+    let preservedCount = 0;
+    const mergedLines: LyricLine[] = parsed.map((line) => {
+      const key = line.originalText.trim().replace(/\s+/g, " ");
+      const prev = key ? existingByText.get(key) : undefined;
+      if (!prev) return line;
+      preservedCount += 1;
+      return {
+        ...line,
+        translationZh: prev.translationZh,
+        rubySegments: prev.rubySegments,
+        tokens: prev.tokens,
+        grammarPoints: prev.grammarPoints,
+        analyzed: true,
+      };
+    });
+
+    updateSongLines(song.id, mergedLines);
+    updateSongSyncOffset(song.id, 0);
+    setSelectedLineId(mergedLines[0].id);
+    setShowReselectTimingPanel(false);
+    showAnalysisNotice(
+      `已切換時間軸為《${track.trackName}》（${formatDurationSec(track.duration)}，共 ${mergedLines.length} 句${preservedCount > 0 ? `，已保留 ${preservedCount} 句既有解析` : ""}）！`,
+      song.id
+    );
   };
 
   const handleAttachYouTube = useCallback(() => {
@@ -1214,8 +1263,10 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
           onToggleVideoCollapsed={handleToggleVideoCollapsed}
           onToggleMute={toggleMute}
           onClearTimestamps={handleClearTimestamps}
-          onAdjustSyncOffset={handleAdjustSyncOffset}
           onResetSyncOffset={handleResetSyncOffset}
+          onAlignCurrentLine={
+            selectedLine?.startTimeMs !== undefined ? handleAlignCurrentLine : undefined
+          }
           onQuickYoutubeUrlChange={setQuickYoutubeUrl}
           onAttachYouTube={handleAttachYouTube}
         />
@@ -1290,8 +1341,38 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
               中文翻譯
             </button>
           </div>
-          <span className="field__hint">點選或移至上方單字可預覽意思；點下方任一句切換</span>
+          <div className="toolbar__group">
+            {song.lines.length > 0 && song.youtubeVideoId ? (
+              <button
+                type="button"
+                className={showReselectTimingPanel ? "btn btn--sm btn--accent" : "btn btn--sm"}
+                aria-expanded={showReselectTimingPanel}
+                onClick={() => setShowReselectTimingPanel((prev) => !prev)}
+                title="從 LRCLIB 重新選擇其他秒數版本的同步時間軸（保留已解析內容）"
+              >
+                <Search size={13} />
+                <span>{showReselectTimingPanel ? "收合時間軸" : "重選時間軸"}</span>
+              </button>
+            ) : (
+              <span className="field__hint">點選或移至上方單字可預覽意思；點下方任一句切換</span>
+            )}
+          </div>
         </div>
+
+        {song.lines.length > 0 && showReselectTimingPanel && (
+          <div style={{ marginBottom: "14px" }}>
+            <LrcLibSearchPanel
+              title="重新選擇 LRCLIB 時間軸（保留已解析單字與文法）"
+              defaultTitle={song.title}
+              defaultArtist={song.artist === "未填寫歌手" ? "" : song.artist}
+              targetDurationSec={durationMs > 0 ? Math.round(durationMs / 1000) : null}
+              autoSearch
+              requireSynced
+              onSelectTrack={handleReselectLrcTiming}
+              onClose={() => setShowReselectTimingPanel(false)}
+            />
+          </div>
+        )}
 
         {song.lines.length === 0 ? (
           <div className="well" style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
@@ -1313,6 +1394,7 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
               <LrcLibSearchPanel
                 defaultTitle={song.title}
                 defaultArtist={song.artist === "未填寫歌手" ? "" : song.artist}
+                targetDurationSec={durationMs > 0 ? Math.round(durationMs / 1000) : null}
                 onSelectTrack={handleApplyQuickLrcTrack}
                 onClose={() => setShowQuickLrcSearch(false)}
               />
