@@ -2272,16 +2272,33 @@
 }
 
 .note-quote-hl {
-  background-image: linear-gradient(
-    to top,
-    var(--color-highlighter-soft) 0,
-    var(--color-highlighter-soft) 0.55em,
-    transparent 0.55em
-  );
+  position: relative;
+  display: inline-block;
+  isolation: isolate;
   background-color: transparent;
   color: var(--color-ink);
   font-weight: 600;
-  padding: 0 2px;
+  padding: 0 4px;
+}
+
+.note-quote-hl::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0.04em;
+  height: 0.52em;
+  z-index: -1;
+  border-radius: 5px 2px 6px 2px / 3px 5px 3px 6px;
+  background: linear-gradient(
+    104deg,
+    var(--color-highlighter-edge) 0%,
+    var(--color-highlighter) 14%,
+    var(--color-highlighter) 86%,
+    var(--color-highlighter-edge) 100%
+  );
+  transform: skewX(-8deg) rotate(-0.6deg);
+  pointer-events: none;
 }
 
 .inline-mark-wrap {
@@ -2612,60 +2629,73 @@
   transition: color var(--dur-micro) var(--ease-out);
 }
 
-/* 單字（上層線）：左右內縮 3px 形成清晰詞界斷點，清晰明亮 */
+/* 單字（Threads 風格細筆觸斜切螢光筆）：平常僅顯示細底線，hover／已收藏時才亮出螢光筆重點 */
+.inline-mark--token {
+  --hl-bottom: 7px;
+  --hl-pad-left: 1px;
+  --hl-pad-right: 1px;
+  isolation: isolate;
+}
+
 .inline-mark--token::before {
   content: "";
   position: absolute;
   left: 3px;
   right: 3px;
-  bottom: 7px;
+  bottom: var(--hl-bottom);
   height: 2px;
-  border-radius: 1px;
-  background: color-mix(in oklch, var(--color-token-line) 90%, transparent);
+  border-radius: 2px;
+  background: color-mix(in oklch, var(--color-token-line) 88%, transparent);
   pointer-events: none;
-  transition: background-color var(--dur-micro) var(--ease-out);
+  transition: opacity var(--dur-micro) var(--ease-out);
+}
+
+.inline-mark--token::after {
+  content: "";
+  position: absolute;
+  left: var(--hl-pad-left);
+  right: var(--hl-pad-right);
+  bottom: var(--hl-bottom);
+  height: 0.66em;
+  z-index: -1;
+  border-radius: 5px 2px 6px 2px / 3px 5px 3px 6px;
+  background: linear-gradient(
+    104deg,
+    var(--color-highlighter-edge) 0%,
+    var(--color-highlighter) 14%,
+    var(--color-highlighter) 86%,
+    var(--color-highlighter-edge) 100%
+  );
+  transform: skewX(-8deg) rotate(-0.6deg);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity var(--dur-micro) var(--ease-out),
+    transform var(--dur-micro) var(--ease-out),
+    box-shadow var(--dur-micro) var(--ease-out);
 }
 
 .inline-mark--token:hover::before,
-.inline-mark--token.inline-mark--hovered::before {
-  background: var(--color-token-line);
+.inline-mark--token.inline-mark--hovered::before,
+.inline-mark--saved::before {
+  opacity: 0;
 }
 
-.inline-mark--token:hover,
-.inline-mark--token.inline-mark--hovered,
-.inline-mark--saved {
-  background-image: linear-gradient(
-    to top,
-    transparent 0,
-    transparent 8px,
-    var(--color-highlighter) 8px,
-    var(--color-highlighter) calc(8px + 0.52em),
-    transparent calc(8px + 0.52em)
-  );
+.inline-mark--token:hover::after,
+.inline-mark--token.inline-mark--hovered::after,
+.inline-mark--saved::after {
+  opacity: 1;
+  transform: skewX(-8deg) rotate(-0.6deg) scale(1.015);
+  box-shadow: 0 0 8px color-mix(in oklch, var(--color-highlighter) 30%, transparent);
 }
 
 .inline-mark--in-grammar {
+  --hl-bottom: 3px;
   padding: 2px 2px 5px;
 }
 
-.inline-mark--in-grammar::before {
-  bottom: 3px;
-}
-
-.inline-mark--in-grammar:hover,
-.inline-mark--in-grammar.inline-mark--hovered,
-.inline-mark--in-grammar.inline-mark--saved {
-  background-image: linear-gradient(
-    to top,
-    transparent 0,
-    transparent 4px,
-    var(--color-highlighter) 4px,
-    var(--color-highlighter) calc(4px + 0.52em),
-    transparent calc(4px + 0.52em)
-  );
-}
-
 .inline-mark--continue-left {
+  --hl-pad-left: -1px;
   padding-left: 0;
 }
 
@@ -2675,7 +2705,14 @@
   border-bottom-left-radius: 0;
 }
 
+.inline-mark--continue-left::after {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  transform: skewX(-7deg);
+}
+
 .inline-mark--continue-right {
+  --hl-pad-right: -1px;
   padding-right: 0;
 }
 
@@ -2683,6 +2720,21 @@
   right: 0;
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
+}
+
+.inline-mark--continue-right::after {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  transform: skewX(-7deg);
+}
+
+.inline-mark--continue-left:hover::after,
+.inline-mark--continue-left.inline-mark--hovered::after,
+.inline-mark--continue-left.inline-mark--saved::after,
+.inline-mark--continue-right:hover::after,
+.inline-mark--continue-right.inline-mark--hovered::after,
+.inline-mark--continue-right.inline-mark--saved::after {
+  transform: skewX(-7deg);
 }
 
 .inline-controls-row {
@@ -2752,15 +2804,15 @@
 }
 
 .inline-legend__swatch--token {
-  border-radius: 0;
-  background-image: linear-gradient(
-    to top,
-    var(--color-highlighter) 0%,
-    var(--color-highlighter) 50%,
-    transparent 50%,
-    transparent 100%
+  border-radius: 5px 2px 6px 2px / 3px 5px 3px 6px;
+  background: linear-gradient(
+    104deg,
+    var(--color-highlighter-edge) 0%,
+    var(--color-highlighter) 18%,
+    var(--color-highlighter) 82%,
+    var(--color-highlighter-edge) 100%
   );
-  border-bottom: 2px solid var(--color-token-line);
+  transform: skewX(-7deg) rotate(-1deg);
 }
 
 .inline-legend__swatch--grammar {
@@ -3905,23 +3957,9 @@
     line-height: 1.25;
   }
 
-  .inline-mark--token::before,
-  .inline-mark--in-grammar::before {
-    bottom: 7px;
-  }
-
-  .inline-mark--in-grammar:hover,
-  .inline-mark--in-grammar.inline-mark--hovered,
-  .inline-mark--in-grammar.inline-mark--active,
-  .inline-mark--in-grammar.inline-mark--saved {
-    background-image: linear-gradient(
-      to top,
-      transparent 0,
-      transparent 8px,
-      var(--color-highlighter) 8px,
-      var(--color-highlighter) calc(8px + 0.52em),
-      transparent calc(8px + 0.52em)
-    );
+  .inline-mark--token,
+  .inline-mark--in-grammar {
+    --hl-bottom: 7px;
   }
 
   /* 手機窄螢幕讓文法片段融入主句子流，逐片段畫波浪線避免換行錯位 */
