@@ -44,15 +44,35 @@ function buildPositionedRuby(originalText: string, rubySegments?: RubySegment[])
 
   for (const segment of rubySegments) {
     if (!segment.text) continue;
-    const foundAt = originalText.indexOf(segment.text, cursor);
-    if (foundAt >= 0) {
-      result.push({
-        start: foundAt,
-        end: foundAt + segment.text.length,
-        text: segment.text,
-        reading: segment.reading,
-      });
-      cursor = foundAt + segment.text.length;
+
+    // 略過純空白段，避免 LLM 多出空白時 indexOf(" ") 跨越大段歌詞跳到後方空白、吃掉中間漢字讀音
+    if (!segment.reading && segment.text.trim().length === 0) {
+      while (cursor < originalText.length && /\s/.test(originalText[cursor])) {
+        cursor += 1;
+      }
+      continue;
+    }
+
+    if (segment.reading) {
+      const foundAt = originalText.indexOf(segment.text, cursor);
+      if (foundAt >= 0) {
+        result.push({
+          start: foundAt,
+          end: foundAt + segment.text.length,
+          text: segment.text,
+          reading: segment.reading,
+        });
+        cursor = foundAt + segment.text.length;
+      }
+      continue;
+    }
+
+    // 無讀音的純假名／標點段僅在緊鄰游標視窗內推進，防止單字元誤跳過後方漢字
+    const trimmedText = segment.text.trim();
+    const maxLookahead = Math.min(originalText.length, cursor + Math.max(4, trimmedText.length + 2));
+    const localIdx = originalText.slice(cursor, maxLookahead).indexOf(trimmedText);
+    if (localIdx >= 0) {
+      cursor = cursor + localIdx + trimmedText.length;
     }
   }
 

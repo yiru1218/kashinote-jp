@@ -66,6 +66,32 @@ describe("buildAnnotatedSentence", () => {
     expect(g0Text).toBe("顔で");
     expect(g1Text).toBe("てる");
   });
+
+  it("當 rubySegments 多出空白或空白位置與原句不同時，不遺漏中間漢字振假名", () => {
+    const text = "決して辿り付かない 海へ行こう";
+    const rubySegments = [
+      { text: "決", reading: "けっ" },
+      { text: "して" },
+      { text: " " },
+      { text: "辿", reading: "たど" },
+      { text: "り" },
+      { text: "付", reading: "つ" },
+      { text: "かない" },
+      { text: " " },
+      { text: "海", reading: "うみ" },
+      { text: "へ" },
+      { text: "行", reading: "い" },
+      { text: "こう" },
+    ];
+
+    const spans = buildAnnotatedSentence(text, rubySegments, [], []);
+    const allRuby = spans
+      .flatMap((s) => s.rubyPieces)
+      .filter((p) => p.reading)
+      .map((p) => `${p.text}(${p.reading})`);
+
+    expect(allRuby).toEqual(["決(けっ)", "辿(たど)", "付(つ)", "海(うみ)", "行(い)"]);
+  });
 });
 
 describe("buildCharTimingMap & computePieceKaraokeProgress", () => {
