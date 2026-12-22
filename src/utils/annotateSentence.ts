@@ -36,13 +36,80 @@ interface PositionedRuby {
   reading?: string;
 }
 
-function buildPositionedRuby(originalText: string, rubySegments?: RubySegment[]): PositionedRuby[] {
+const HIRAGANA_CHAR_RE = /^[\u3040-\u309fー]$/;
+const KANJI_RE = /[\u3400-\u9fff々ヶヵ]/;
+
+/**
+ * 自動剝離漢字振假名區段前後共用的平假名（送假名／接頭辭），
+ * 避免出現「引っぱって(ひっぱって)」或「解れた(ほつれた)」重複標音。
+ */
+export function normalizeRubySegments(rubySegments?: RubySegment[]): RubySegment[] {
   if (!rubySegments || rubySegments.length === 0) return [];
+
+  const normalized: RubySegment[] = [];
+
+  for (const segment of rubySegments) {
+    if (!segment.text) continue;
+    const rawReading = segment.reading?.trim();
+
+    if (!rawReading || !KANJI_RE.test(segment.text) || segment.text === rawReading) {
+      normalized.push({ text: segment.text });
+      continue;
+    }
+
+    const textChars = Array.from(segment.text);
+    const readingChars = Array.from(rawReading);
+
+    let prefixLen = 0;
+    while (
+      prefixLen < textChars.length - 1 &&
+      prefixLen < readingChars.length - 1 &&
+      HIRAGANA_CHAR_RE.test(textChars[prefixLen]) &&
+      textChars[prefixLen] === readingChars[prefixLen]
+    ) {
+      prefixLen += 1;
+    }
+
+    let suffixLen = 0;
+    while (
+      suffixLen < textChars.length - prefixLen - 1 &&
+      suffixLen < readingChars.length - prefixLen - 1 &&
+      HIRAGANA_CHAR_RE.test(textChars[textChars.length - 1 - suffixLen]) &&
+      textChars[textChars.length - 1 - suffixLen] === readingChars[readingChars.length - 1 - suffixLen]
+    ) {
+      suffixLen += 1;
+    }
+
+    if (prefixLen > 0) {
+      normalized.push({ text: textChars.slice(0, prefixLen).join("") });
+    }
+
+    const coreText = textChars.slice(prefixLen, textChars.length - suffixLen).join("");
+    const coreReading = readingChars.slice(prefixLen, readingChars.length - suffixLen).join("");
+    if (coreText) {
+      if (coreReading && KANJI_RE.test(coreText) && coreText !== coreReading) {
+        normalized.push({ text: coreText, reading: coreReading });
+      } else {
+        normalized.push({ text: coreText });
+      }
+    }
+
+    if (suffixLen > 0) {
+      normalized.push({ text: textChars.slice(textChars.length - suffixLen).join("") });
+    }
+  }
+
+  return normalized;
+}
+
+function buildPositionedRuby(originalText: string, rubySegments?: RubySegment[]): PositionedRuby[] {
+  const normalizedSegments = normalizeRubySegments(rubySegments);
+  if (normalizedSegments.length === 0) return [];
 
   const result: PositionedRuby[] = [];
   let cursor = 0;
 
-  for (const segment of rubySegments) {
+  for (const segment of normalizedSegments) {
     if (!segment.text) continue;
 
     // 略過純空白段，避免 LLM 多出空白時 indexOf(" ") 跨越大段歌詞跳到後方空白、吃掉中間漢字讀音

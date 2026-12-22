@@ -12,6 +12,7 @@ import { memo } from "react";
 
 // #region 🏠 Local Assets & Components
 import type { RubySegment } from "../../types/song";
+import { normalizeRubySegments } from "../../utils/annotateSentence";
 // #endregion
 
 interface RubyTextProps {
@@ -31,7 +32,8 @@ const RubyText = memo(({ text, segments, showRuby }: RubyTextProps) => {
   // #endregion
 
   // #region ⚙️ Logic / Handlers
-  const hasSegments = Array.isArray(segments) && segments.length > 0;
+  const normalizedSegments = normalizeRubySegments(segments);
+  const hasSegments = normalizedSegments.length > 0;
   // #endregion
 
   // #region 🎨 Render UI
@@ -41,7 +43,7 @@ const RubyText = memo(({ text, segments, showRuby }: RubyTextProps) => {
 
   return (
     <span>
-      {segments.map((segment, index) =>
+      {normalizedSegments.map((segment, index) =>
         segment.reading ? (
           <ruby key={`${segment.text}-${index}`}>
             {segment.text}

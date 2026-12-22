@@ -8,6 +8,7 @@ import type {
   SongMoodGuide,
   SongMotif,
 } from "../types/song";
+import { normalizeRubySegments } from "../utils/annotateSentence";
 import { hashText } from "../utils/lrcParser";
 
 interface RawLineAnalysis {
@@ -174,7 +175,8 @@ function sanitizeRubySegments(raw: unknown): RubySegment[] | undefined {
         : undefined;
     cleaned.push(reading ? { text: obj.text, reading } : { text: obj.text });
   }
-  return cleaned.length > 0 ? cleaned : undefined;
+  const normalized = normalizeRubySegments(cleaned);
+  return normalized.length > 0 ? normalized : undefined;
 }
 
 function sanitizeTokens(raw: unknown): LyricToken[] {

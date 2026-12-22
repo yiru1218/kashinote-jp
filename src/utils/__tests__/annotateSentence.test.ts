@@ -4,6 +4,7 @@ import {
   buildAnnotatedSentence,
   buildCharTimingMap,
   computePieceKaraokeProgress,
+  normalizeRubySegments,
 } from "../annotateSentence";
 
 describe("buildAnnotatedSentence", () => {
@@ -91,6 +92,27 @@ describe("buildAnnotatedSentence", () => {
       .map((p) => `${p.text}(${p.reading})`);
 
     expect(allRuby).toEqual(["決(けっ)", "辿(たど)", "付(つ)", "海(うみ)", "行(い)"]);
+  });
+
+  it("自動剝離送假名與接頭平假名，避免重複標音且保留熟字訓", () => {
+    const normalized = normalizeRubySegments([
+      { text: "解れた", reading: "ほつれた" },
+      { text: "引っぱって", reading: "ひっぱって" },
+      { text: "お花", reading: "おはな" },
+      { text: "今日", reading: "きょう" },
+      { text: "カタカナ", reading: "かたかな" },
+    ]);
+
+    expect(normalized).toEqual([
+      { text: "解", reading: "ほつ" },
+      { text: "れた" },
+      { text: "引", reading: "ひ" },
+      { text: "っぱって" },
+      { text: "お" },
+      { text: "花", reading: "はな" },
+      { text: "今日", reading: "きょう" },
+      { text: "カタカナ" },
+    ]);
   });
 });
 
