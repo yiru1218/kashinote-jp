@@ -17,7 +17,7 @@ import {
 // #endregion
 
 // #region 📦 Third-party
-import { Crosshair, Disc3, Pause, Play, Video, VideoOff, Volume2, VolumeX } from "lucide-react";
+import { Crosshair, Disc3, Minus, Pause, Play, Plus, Video, VideoOff, Volume2, VolumeX } from "lucide-react";
 // #endregion
 
 // #region 🏠 Local Assets & Components
@@ -132,6 +132,11 @@ const PlayerDeck = memo(({
     setOffsetDraft(formatSyncOffsetInput(clampedMs));
   };
 
+  const stepSyncOffset = (deltaMs: number) => {
+    const nextMs = Math.max(-60000, Math.min(60000, syncOffsetMs + deltaMs));
+    onSetSyncOffset(nextMs);
+  };
+
   const handleOffsetKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Enter") {
       event.preventDefault();
@@ -141,6 +146,12 @@ const PlayerDeck = memo(({
       event.preventDefault();
       setOffsetDraft(formatSyncOffsetInput(syncOffsetMs));
       event.currentTarget.blur();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      stepSyncOffset(100);
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      stepSyncOffset(-100);
     }
   };
   // #endregion
@@ -262,22 +273,44 @@ const PlayerDeck = memo(({
                           : "player-sync-bar__input-wrap"
                       }
                     >
-                      <input
-                        id="player-sync-offset-input"
-                        type="text"
-                        inputMode="decimal"
-                        className="player-sync-bar__input num"
-                        value={offsetDraft}
-                        onChange={(e) => setOffsetDraft(e.target.value)}
-                        onFocus={(e) => e.currentTarget.select()}
-                        onBlur={commitOffsetDraft}
-                        onKeyDown={handleOffsetKeyDown}
-                        aria-label="時間軸偏移秒數（正數延後、負數提前，範圍 -60 到 +60 秒）"
-                        title="輸入偏移秒數後按 Enter（例如 +14.0 或 -1.5，範圍 ±60 秒）"
-                      />
-                      <span className="player-sync-bar__unit" aria-hidden="true">
-                        s
-                      </span>
+                      <button
+                        type="button"
+                        className="player-sync-bar__step-btn"
+                        onClick={() => stepSyncOffset(-100)}
+                        disabled={syncOffsetMs <= -60000}
+                        aria-label="提前 0.1 秒"
+                        title="提前 0.1 秒（-0.1s）"
+                      >
+                        <Minus size={11} aria-hidden="true" />
+                      </button>
+                      <div className="player-sync-bar__input-field">
+                        <input
+                          id="player-sync-offset-input"
+                          type="text"
+                          inputMode="decimal"
+                          className="player-sync-bar__input num"
+                          value={offsetDraft}
+                          onChange={(e) => setOffsetDraft(e.target.value)}
+                          onFocus={(e) => e.currentTarget.select()}
+                          onBlur={commitOffsetDraft}
+                          onKeyDown={handleOffsetKeyDown}
+                          aria-label="時間軸偏移秒數（正數延後、負數提前，範圍 -60 到 +60 秒）"
+                          title="輸入偏移秒數後按 Enter，或用上下鍵微調 ±0.1s"
+                        />
+                        <span className="player-sync-bar__unit" aria-hidden="true">
+                          s
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="player-sync-bar__step-btn"
+                        onClick={() => stepSyncOffset(100)}
+                        disabled={syncOffsetMs >= 60000}
+                        aria-label="延後 0.1 秒"
+                        title="延後 0.1 秒（+0.1s）"
+                      >
+                        <Plus size={11} aria-hidden="true" />
+                      </button>
                     </div>
                     {syncOffsetMs !== 0 && (
                       <button

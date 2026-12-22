@@ -1818,13 +1818,13 @@
 
 .player-sync-bar__input-wrap {
   display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px 7px;
+  align-items: stretch;
+  height: 26px;
   border-radius: var(--radius-sm);
   border: var(--rule-hair) solid var(--color-rule-2);
   background: var(--color-paper);
   color: var(--color-ink);
+  overflow: hidden;
   transition:
     border-color var(--dur-micro) var(--ease-out),
     background-color var(--dur-micro) var(--ease-out);
@@ -1842,15 +1842,61 @@
   outline-offset: 1px;
 }
 
+.player-sync-bar__step-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.78;
+  transition:
+    background-color var(--dur-micro) var(--ease-out),
+    opacity var(--dur-micro) var(--ease-out);
+}
+
+.player-sync-bar__step-btn:first-child {
+  border-right: var(--rule-hair) solid color-mix(in oklch, currentColor 16%, transparent);
+}
+
+.player-sync-bar__step-btn:last-child {
+  border-left: var(--rule-hair) solid color-mix(in oklch, currentColor 16%, transparent);
+}
+
+.player-sync-bar__step-btn:hover:not(:disabled) {
+  background: color-mix(in oklch, currentColor 12%, transparent);
+  opacity: 1;
+}
+
+.player-sync-bar__step-btn:active:not(:disabled) {
+  background: color-mix(in oklch, currentColor 20%, transparent);
+}
+
+.player-sync-bar__step-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.player-sync-bar__input-field {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 6px;
+  gap: 1px;
+}
+
 .player-sync-bar__input {
-  width: 48px;
+  width: 42px;
   padding: 0;
   border: 0;
   background: transparent;
   color: inherit;
   font-size: 0.75rem;
   font-weight: 600;
-  text-align: right;
+  text-align: center;
   outline: none;
 }
 
