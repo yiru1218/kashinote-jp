@@ -2601,14 +2601,19 @@
 }
 
 .grammar-tooltip .note-quote-hl {
+  display: inline;
   background-image: none;
   background-color: color-mix(in oklch, var(--color-grammar-soft-ink) 14%, transparent);
   color: var(--color-grammar-soft-ink);
   border-radius: 4px;
-  padding: 1px 2px;
+  padding: 1px 4px;
   font-weight: 700;
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
+}
+
+.grammar-tooltip .note-quote-hl::after {
+  display: none;
 }
 
 .inline-mark {
@@ -2708,7 +2713,13 @@
 .inline-mark--continue-left::after {
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
-  transform: skewX(-7deg);
+  background: linear-gradient(
+    104deg,
+    var(--color-highlighter) 0%,
+    var(--color-highlighter) 86%,
+    var(--color-highlighter-edge) 100%
+  );
+  transform: skewX(-8deg);
 }
 
 .inline-mark--continue-right {
@@ -2725,7 +2736,17 @@
 .inline-mark--continue-right::after {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
-  transform: skewX(-7deg);
+  background: linear-gradient(
+    104deg,
+    var(--color-highlighter-edge) 0%,
+    var(--color-highlighter) 14%,
+    var(--color-highlighter) 100%
+  );
+  transform: skewX(-8deg);
+}
+
+.inline-mark--continue-left.inline-mark--continue-right::after {
+  background: var(--color-highlighter);
 }
 
 .inline-mark--continue-left:hover::after,
@@ -2734,7 +2755,8 @@
 .inline-mark--continue-right:hover::after,
 .inline-mark--continue-right.inline-mark--hovered::after,
 .inline-mark--continue-right.inline-mark--saved::after {
-  transform: skewX(-7deg);
+  transform: skewX(-8deg);
+  box-shadow: none;
 }
 
 .inline-controls-row {
