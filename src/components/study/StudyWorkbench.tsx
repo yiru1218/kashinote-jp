@@ -761,18 +761,35 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
     updateSongSyncOffset(song.id, 0);
   }, [song, syncOffsetMs, updateSongSyncOffset]);
 
-  const handleAlignCurrentLine = useCallback(() => {
-    if (!song || !selectedLine || selectedLine.startTimeMs === undefined) return;
+  const firstSyncedLine = useMemo(() => {
+    if (!song) return null;
+    return song.lines.find((line) => line.startTimeMs !== undefined) ?? null;
+  }, [song]);
+
+  const handleAlignFirstLine = useCallback(() => {
+    if (!song || !firstSyncedLine || firstSyncedLine.startTimeMs === undefined) return;
     const nowMs = getExactCurrentTimeMs();
-    const nextOffsetMs = Math.max(-60000, Math.min(60000, Math.round(nowMs - selectedLine.startTimeMs)));
+    const nextOffsetMs = Math.max(
+      -60000,
+      Math.min(60000, Math.round(nowMs - firstSyncedLine.startTimeMs))
+    );
     updateSongSyncOffset(song.id, nextOffsetMs);
+    setSelectedLineId(firstSyncedLine.id);
     const sign = nextOffsetMs >= 0 ? "+" : "-";
     const secText = `${sign}${(Math.abs(nextOffsetMs) / 1000).toFixed(1)}s`;
+    const preview = firstSyncedLine.originalText.slice(0, 12);
     showAnalysisNotice(
-      `已將整首時間軸對齊目前句（偏移 ${secText}，點偏移值可隨時歸零）。`,
+      `已將首句「${preview}」對齊至 ${formatTimeMs(nowMs)}（偏移 ${secText}）。`,
       song.id
     );
-  }, [song, selectedLine, getExactCurrentTimeMs, updateSongSyncOffset, showAnalysisNotice]);
+  }, [
+    song,
+    firstSyncedLine,
+    getExactCurrentTimeMs,
+    updateSongSyncOffset,
+    setSelectedLineId,
+    showAnalysisNotice,
+  ]);
 
   const handleCyclePlaybackRate = useCallback(() => {
     const rates = [1, 0.85, 0.75];
@@ -1273,9 +1290,8 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
           onClearTimestamps={handleClearTimestamps}
           onSetSyncOffset={handleSetSyncOffset}
           onResetSyncOffset={handleResetSyncOffset}
-          onAlignCurrentLine={
-            selectedLine?.startTimeMs !== undefined ? handleAlignCurrentLine : undefined
-          }
+          onAlignFirstLine={firstSyncedLine ? handleAlignFirstLine : undefined}
+          firstSyncedLineText={firstSyncedLine?.originalText}
           onQuickYoutubeUrlChange={setQuickYoutubeUrl}
           onAttachYouTube={handleAttachYouTube}
         />

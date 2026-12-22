@@ -49,7 +49,8 @@ interface PlayerDeckProps {
   onClearTimestamps: () => void;
   onSetSyncOffset: (offsetMs: number) => void;
   onResetSyncOffset: () => void;
-  onAlignCurrentLine?: () => void;
+  onAlignFirstLine?: () => void;
+  firstSyncedLineText?: string;
   onQuickYoutubeUrlChange: (value: string) => void;
   onAttachYouTube: () => void;
 }
@@ -85,7 +86,8 @@ const PlayerDeck = memo(({
   onClearTimestamps,
   onSetSyncOffset,
   onResetSyncOffset,
-  onAlignCurrentLine,
+  onAlignFirstLine,
+  firstSyncedLineText,
   onQuickYoutubeUrlChange,
   onAttachYouTube,
 }: PlayerDeckProps) => {
@@ -289,16 +291,20 @@ const PlayerDeck = memo(({
                     )}
                   </div>
                   <div className="player-sync-bar__steps">
-                    {onAlignCurrentLine && (
+                    {onAlignFirstLine && (
                       <button
                         type="button"
                         className="player-sync-bar__btn player-sync-bar__btn--align"
-                        onClick={onAlignCurrentLine}
+                        onClick={onAlignFirstLine}
                         disabled={!isReady}
-                        title="將目前選取句的起唱時間對齊到現在播放秒數（整首同步平移）"
+                        title={
+                          firstSyncedLineText
+                            ? `聽到首句「${firstSyncedLineText.slice(0, 14)}」開唱瞬間按下，整首時間軸自動平移對齊`
+                            : "聽到第一句歌詞開唱瞬間按下，整首時間軸自動平移對齊"
+                        }
                       >
                         <Crosshair size={12} aria-hidden="true" />
-                        <span>對齊此句</span>
+                        <span>對齊首句</span>
                       </button>
                     )}
                   </div>
