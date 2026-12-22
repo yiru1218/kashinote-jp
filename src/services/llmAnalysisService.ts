@@ -295,16 +295,26 @@ function writeLineCache(key: string, data: CachedLineAnalysis): void {
 
 function buildPrompt(uniqueTexts: string[]): string {
   const numbered = uniqueTexts.map((text, index) => `${index}: ${text}`).join("\n");
-  return `你是一位精通日文與繁體中文（台灣）的日語教師。請分析以下日文歌詞的每一句，並嚴格回傳 JSON 陣列（不要包含 markdown 說明文字）。
+  return `你是一位精通日文與繁體中文（台灣）的日語教師。請分析以下日文歌詞的每一句，並嚴格回傳 JSON 物件（不要包含 markdown 或任何額外說明文字）。
 
-每一句需包含：
-- index: 對應輸入的句號整數（從 0 開始）
-- translationZh: 自然的繁體中文意譯
-- rubySegments: 陣列，把原文依序拆段；有漢字的區段填 { "text": "漢字", "reading": "平假名讀音" }，純假名或標點填 { "text": "..." }（拼起來必須等於原句）
-- tokens: 關鍵單字陣列（略過單純標點），每項含 surface, reading, baseForm, partOfSpeech（中文詞性如名詞/動詞/形容詞/助詞/副詞）, meaningZh, jlptLevel（N5~N1，不確定可留空）
-- grammarPoints: 重點文法陣列，每項含 pattern（僅寫簡短日文句型名稱，不要加括號中文註解）, explanationZh（完整文法、方言、口語縮略或語氣說明）, exampleInLine（只填該文法在原句實際出現的最小精準片段：例如「～のか」填「のか」、「～ていく」若原句為「ぼやけてく」則填「てく」、「～に暮れる」填「に暮れた」、「名詞＋で」填「顔で」，不要填整個子句或整句歌詞）
+回傳格式必須為：
+{ "lines": [ ... ] }
 
-回傳格式必須是 JSON 物件：{ "lines": [ ... ] }
+規則：
+- lines 陣列長度與 index（從 0 開始的整數）必須完整對應每一句輸入，不可遺漏、重複或合併句子。
+- translationZh：自然流暢的繁體中文（台灣）意譯（純英文或外語句亦提供自然中譯）。
+- rubySegments：依序將原句完整拆段，所有 text 依序拼接必須完全等於原句（含空白與標點）。僅對漢字或熟字訓（如「今日」→「きょう」）填 { "text": "漢字", "reading": "平假名讀音" }，送假名請拆分出來不要與漢字合併（例：「食べる」拆為 { "text": "食", "reading": "た" } 與 { "text": "べる" }）；純平假名、片假名、英文、數字與標點只填 { "text": "..." }，不要填 reading。
+- tokens：按原句出現順序抽取關鍵單字陣列（略過純標點；純外語或純擬聲詞句可回傳 []），每項含：
+  - surface：原句中實際出現的逐字連續子字串（保留原本活用形，不可改寫或補字）
+  - reading：surface 的平假名讀音
+  - baseForm：辭書形（原形）；無活用詞與 surface 相同
+  - partOfSpeech：簡短中文詞性（如名詞、動詞、い形容詞、な形容詞、副詞、助詞、助動詞、接續詞、代名詞、感動詞、慣用語）
+  - meaningZh：依本句語境的簡明繁體中文（台灣）釋義
+  - jlptLevel：N5～N1，不確定請留空字串 ""
+- grammarPoints：每句擷取 0～3 個重點文法陣列（若該句無明顯文法重點或為純外語／極短嘆詞，請直接回傳 []，勿勉強湊數），每項含：
+  - pattern：僅寫簡短日文句型名稱，不要加括號中文註解
+  - explanationZh：以繁體中文（台灣）完整說明文法、方言、口語縮略或語氣用法
+  - exampleInLine：必須是原句中實際出現的逐字連續子字串，只取該文法對應的最小精準片段（例：「～のか」填「のか」、「～ていく」若原句為「ぼやけてく」填「てく」、「～に暮れる」填「に暮れた」、「名詞＋で」填「顔で」），不要填整個子句或整句歌詞，也不可自行還原省略字
 
 待分析歌詞：
 ${numbered}`;
@@ -393,7 +403,20 @@ async function requestJsonFromOpenAi(
     throw new Error("尚未設定 OpenAI 相容 API Key，請先至「設定」頁面填入。");
   }
   const baseUrl = validateOpenAiBaseUrl(settings.openAiBaseUrl);
-  const model = settings.openAiModel.trim() || "gpt-4o-mini";
+  const model = settings.openAiModel.trim() || "gpt-6-luna";
+  const isFixedTemperatureModel = /^(gpt-[56]|o[134])/i.test(model);
+
+  const requestBody: Record<string, unknown> = {
+    model,
+    response_format: { type: "json_object" },
+    messages: [
+      { role: "system", content: "You respond with valid JSON only." },
+      { role: "user", content: prompt },
+    ],
+  };
+  if (!isFixedTemperatureModel) {
+    requestBody.temperature = 0.2;
+  }
 
   const response = await fetchWithRetry(
     `${baseUrl}/chat/completions`,
@@ -403,15 +426,7 @@ async function requestJsonFromOpenAi(
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`,
       },
-      body: JSON.stringify({
-        model,
-        temperature: 0.2,
-        response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: "You respond with valid JSON only." },
-          { role: "user", content: prompt },
-        ],
-      }),
+      body: JSON.stringify(requestBody),
     },
     { signal }
   );
@@ -484,6 +499,52 @@ export async function fetchGeminiModels(
     .filter((m) => m.supportedGenerationMethods?.includes("generateContent"))
     .map((m) => (m.name ?? "").replace(/^models\//, ""))
     .filter((name) => name.length > 0 && name.startsWith("gemini-"))
+    .sort((a, b) => b.localeCompare(a));
+}
+
+/**
+ * 依使用者的 OpenAI（或相容端點）API Key 動態取得可用模型清單
+ */
+export async function fetchOpenAiModels(
+  apiKey: string,
+  rawBaseUrl: string,
+  signal?: AbortSignal
+): Promise<string[]> {
+  const trimmedKey = apiKey.trim();
+  if (!trimmedKey) {
+    throw new Error("請先填入 OpenAI (GPT) API Key 再查詢可用模型。");
+  }
+  const baseUrl = validateOpenAiBaseUrl(rawBaseUrl);
+
+  const response = await fetchWithTimeout(
+    `${baseUrl}/models`,
+    {
+      headers: {
+        Authorization: `Bearer ${trimmedKey}`,
+      },
+    },
+    MODEL_LIST_TIMEOUT_MS,
+    signal
+  );
+
+  if (!response.ok) {
+    throw new Error(`無法取得模型清單（HTTP ${response.status}），請確認 API Key 與 Base URL 是否正確。`);
+  }
+
+  const data = (await response.json()) as {
+    data?: Array<{ id?: string }>;
+  };
+
+  const isOfficialOpenAi = /^https:\/\/api\.openai\.com(\/|$)/i.test(baseUrl);
+  const excludePattern = /(embedding|whisper|tts|dall-e|moderation|realtime|audio|transcribe|image|search|codex|instruct|davinci|babbage)/i;
+
+  return (data.data ?? [])
+    .map((m) => (m.id ?? "").trim())
+    .filter((id) => {
+      if (!id) return false;
+      if (!isOfficialOpenAi) return true;
+      return /^(gpt-|o[134])/i.test(id) && !excludePattern.test(id);
+    })
     .sort((a, b) => b.localeCompare(a));
 }
 
@@ -648,18 +709,18 @@ export async function analyzeSongMoodGuide(
     throw new Error("此歌曲尚無歌詞內容，無法生成意境導讀。");
   }
 
-  const prompt = `你是一位精通日文歌詞賞析與日語語感教學的老師。請閱讀以下日文歌詞，以繁體中文（台灣）撰寫精煉且有深度的曲目意境導讀，並嚴格回傳 JSON 物件（不要包含 markdown 說明文字）。
+  const prompt = `你是一位精通日文歌詞賞析與日語語感教學的老師。請嚴格依據下方提供的日文歌詞文本，以繁體中文（台灣）撰寫精煉且有深度的曲目意境導讀，並嚴格回傳 JSON 物件（不要包含 markdown 或任何額外說明文字；不要捏造歌詞未出現的劇情或外部背景）。
 
 歌曲：${songTitle}
 歌手：${artist}
 
 請回傳以下 JSON 結構：
 {
-  "moodTags": ["2到4個簡短氛圍標籤，每個2到5字，例如：反諷浪漫、都會夜景、第一人稱獨白"],
+  "moodTags": ["2到4個緊扣本曲情感與場景的簡短氛圍標籤，每個2到5字"],
   "themeZh": "2到3句精煉說明這首歌的核心主題、敘事視角與情感張力",
-  "toneStyleZh": "2句說明日文語氣與用詞特色（例如自稱詞、口語縮略、助詞省略、詩意反諷等，幫助學習者理解語感）",
+  "toneStyleZh": "2句說明日文語氣與用詞特色（如自稱詞、口語縮略、助詞省略、語氣詞或修辭手法，幫助學習者理解語感）",
   "keyMotifs": [
-    { "term": "歌詞中出現的日文關鍵意象詞（最多3個）", "meaningZh": "簡短一句說明在歌中的象徵意涵" }
+    { "term": "必須實際出現於上方歌詞中的日文關鍵意象詞（最多3個，勿杜撰未出現的詞）", "meaningZh": "簡短一句說明該詞在歌中的象徵意涵" }
   ]
 }
 

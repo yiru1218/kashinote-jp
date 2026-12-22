@@ -82,7 +82,7 @@ const defaultLlmSettings: LlmSettings = {
   geminiModel: "gemini-3.8-flash",
   openAiBaseUrl: "https://api.openai.com/v1",
   openAiApiKey: "",
-  openAiModel: "gpt-4o-mini",
+  openAiModel: "gpt-6-luna",
 };
 
 const defaultDisplayOptions: DisplayOptions = {

@@ -19,6 +19,7 @@ import {
   Mic2,
   Pencil,
   Plus,
+  RotateCw,
   Search,
   Sparkles,
   Upload,
@@ -53,6 +54,9 @@ import SongMoodCard from "./SongMoodCard";
 const TIGHT_GAP_THRESHOLD_MS = 600;
 const TIGHT_SWITCH_LEAD_MS = 250;
 const NORMAL_SWITCH_LEAD_MS = 260;
+
+// 模組層級保存各歌曲解析的 AbortController，確保切換分頁再回來時仍可取消背景解析
+const analysisAbortBySong = new Map<string, AbortController>();
 
 function resolvePlayingLineId(
   lines: LyricLine[],
@@ -491,11 +495,22 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
       const targetSongTitle = song.title;
       const targetSongArtist = song.artist;
       const shouldGenerateMood = !song.moodGuide || forceRefresh;
-      setSongAnalyzingProgress(targetSongId, { done: 0, total: song.lines.length });
+      const uniqueCount = new Set(
+        song.lines.map((line) => line.originalText.trim().replace(/\s+/g, " ")).filter(Boolean)
+      ).size;
+
+      analysisAbortBySong.get(targetSongId)?.abort();
+      const controller = new AbortController();
+      analysisAbortBySong.set(targetSongId, controller);
+      setSongAnalyzingProgress(targetSongId, {
+        done: 0,
+        total: uniqueCount > 0 ? uniqueCount : song.lines.length,
+      });
 
       try {
         const analyzedLines = await analyzeLyricLines(song.lines, llmSettings, {
           forceRefresh,
+          signal: controller.signal,
           onProgress: (done, total) => {
             setSongAnalyzingProgress(targetSongId, { done, total });
           },
@@ -511,13 +526,18 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
           showAnalysisNotice("所有句子解析完成，正在自動生成意境導讀...", targetSongId);
           void runGenerateMoodGuide(targetSongId, targetSongTitle, targetSongArtist, analyzedLines);
         } else {
-          showAnalysisNotice("整首歌詞分析完成！", targetSongId);
+          showAnalysisNotice("整首歌詞解析完成！", targetSongId);
         }
       } catch (error) {
-        if (isMountedRef.current && activeSongIdRef.current === targetSongId) {
-          setAnalysisError(error instanceof Error ? error.message : "分析時發生未知錯誤。");
+        if (error instanceof Error && error.name === "AbortError") {
+          showAnalysisNotice("已取消解析，已完成的句子已自動保留。", targetSongId);
+        } else if (isMountedRef.current && activeSongIdRef.current === targetSongId) {
+          setAnalysisError(error instanceof Error ? error.message : "解析時發生未知錯誤。");
         }
       } finally {
+        if (analysisAbortBySong.get(targetSongId) === controller) {
+          analysisAbortBySong.delete(targetSongId);
+        }
         setSongAnalyzingProgress(targetSongId, null);
       }
     },
@@ -535,6 +555,11 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
     if (!song || song.lines.length === 0) return;
     await runGenerateMoodGuide(song.id, song.title, song.artist, song.lines);
   }, [song, runGenerateMoodGuide]);
+
+  const handleCancelAnalyze = useCallback(() => {
+    if (!songId) return;
+    analysisAbortBySong.get(songId)?.abort();
+  }, [songId]);
 
   const handleFetchWordSync = useCallback(async () => {
     if (!song || song.lines.length === 0 || isFetchingWordSync) return;
@@ -863,6 +888,9 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
       ? Math.min(1, Math.max(0, analysisProgressState.done / analysisProgressState.total))
       : 0;
 
+  const isFullyAnalyzed = song.lines.length > 0 && analyzedCount === song.lines.length;
+  const hasWordSync = wordSyncedCount > 0;
+
   return (
     <div id="study-workbench-root">
       <header className="song-banner">
@@ -952,7 +980,7 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
                     <span className="song-banner__artist">{song.artist}</span>
                     <span className="song-banner__dot" aria-hidden="true">·</span>
                     <span className="song-banner__stat num">
-                      分析 {analyzedCount}/{song.lines.length}
+                      解析 {analyzedCount}/{song.lines.length}
                     </span>
                   </div>
                 </>
@@ -999,41 +1027,82 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
             {song.lines.length > 0 && (
               <button
                 type="button"
-                className="btn btn--sm btn--primary"
-                onClick={() => void handleAnalyzeSong(analyzedCount === song.lines.length)}
+                className={
+                  isFullyAnalyzed && !isAnalyzing
+                    ? "btn btn--sm btn--done btn--done-swap"
+                    : "btn btn--sm btn--primary"
+                }
+                onClick={() => void handleAnalyzeSong(isFullyAnalyzed)}
                 disabled={isAnalyzing}
+                title={isFullyAnalyzed ? "已完成全曲解析，點擊可重新解析" : "使用 LLM 解析歌詞單字與文法"}
               >
-                <Sparkles size={14} />
-                <span>
-                  {isAnalyzing
-                    ? `分析中 ${analysisProgress}`
-                    : analyzedCount === song.lines.length
-                      ? "重新分析"
-                      : "LLM 分析歌詞"}
-                </span>
+                {isAnalyzing ? (
+                  <>
+                    <Loader2 size={14} className="spin" />
+                    <span>{`解析中 ${analysisProgress}`}</span>
+                  </>
+                ) : isFullyAnalyzed ? (
+                  <>
+                    <span className="btn__state btn__state--default">
+                      <CheckCircle2 size={14} className="btn__check-icon" />
+                      <span>已解析</span>
+                    </span>
+                    <span className="btn__state btn__state--hover" aria-hidden="true">
+                      <RotateCw size={14} />
+                      <span>重新解析</span>
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles size={14} />
+                    <span>LLM 解析歌詞</span>
+                  </>
+                )}
               </button>
             )}
 
             {song.youtubeVideoId && song.lines.length > 0 && (
               <button
                 type="button"
-                className={wordSyncedCount > 0 ? "btn btn--sm btn--accent" : "btn btn--sm"}
+                className={
+                  hasWordSync && !isFetchingWordSync
+                    ? "btn btn--sm btn--done btn--done-swap"
+                    : "btn btn--sm"
+                }
                 onClick={() => void handleFetchWordSync()}
                 disabled={isFetchingWordSync}
-                title="從開源社群 LyricsPlus 抓取逐字卡拉 OK 時間軸（保留現有單字與文法分析）"
+                title={
+                  hasWordSync
+                    ? `已取得卡拉 OK 字幕（${wordSyncedCount}/${song.lines.length} 句），點擊可重新抓取（保留現有單字與文法解析）`
+                    : "從開源社群 LyricsPlus 抓取逐字卡拉 OK 字幕（保留現有單字與文法解析）"
+                }
               >
                 {isFetchingWordSync ? (
-                  <Loader2 size={14} className="spin" />
+                  <>
+                    <Loader2 size={14} className="spin" />
+                    <span>抓取中...</span>
+                  </>
+                ) : hasWordSync ? (
+                  <>
+                    <span className="btn__state btn__state--default">
+                      <CheckCircle2 size={14} className="btn__check-icon" />
+                      <span>
+                        {wordSyncedCount === song.lines.length
+                          ? "卡拉 OK 字幕"
+                          : `卡拉 OK 字幕 ${wordSyncedCount}/${song.lines.length}`}
+                      </span>
+                    </span>
+                    <span className="btn__state btn__state--hover" aria-hidden="true">
+                      <RotateCw size={14} />
+                      <span>重抓字幕</span>
+                    </span>
+                  </>
                 ) : (
-                  <Mic2 size={14} />
+                  <>
+                    <Mic2 size={14} />
+                    <span>卡拉 OK 字幕</span>
+                  </>
                 )}
-                <span>
-                  {isFetchingWordSync
-                    ? "抓逐字中..."
-                    : wordSyncedCount > 0
-                      ? `逐字 ${wordSyncedCount}/${song.lines.length}`
-                      : "抓逐字軸"}
-                </span>
               </button>
             )}
 
@@ -1069,17 +1138,36 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
             <span className="analysis-progress-card__title">
               <Loader2 size={15} className="spin" aria-hidden="true" />
               <span>
-                正在進行 LLM 逐句分析（不重複句 {analysisProgressState.done} / {analysisProgressState.total}，每批完成會即時儲存）
+                {analysisProgressState.done === 0
+                  ? `正在解析歌詞（共 ${analysisProgressState.total} 句，等待模型回應...）`
+                  : `正在解析歌詞 · ${analysisProgressState.done} / ${analysisProgressState.total} 句（每批自動儲存）`}
               </span>
             </span>
-            <span className="analysis-progress-card__pct num">
-              {Math.round(progressRatio * 100)}%
-            </span>
+            <div className="analysis-progress-card__right">
+              <span className="analysis-progress-card__pct num">
+                {Math.round(progressRatio * 100)}%
+              </span>
+              <button
+                type="button"
+                className="btn btn--sm btn--ghost"
+                onClick={handleCancelAnalyze}
+              >
+                取消
+              </button>
+            </div>
           </div>
           <div className="progress-track" aria-hidden="true">
             <div
-              className="progress-track__fill"
-              style={{ transform: `scaleX(${progressRatio})` }}
+              className={
+                analysisProgressState.done === 0
+                  ? "progress-track__fill progress-track__fill--indeterminate"
+                  : "progress-track__fill"
+              }
+              style={
+                analysisProgressState.done === 0
+                  ? undefined
+                  : { transform: `scaleX(${progressRatio})` }
+              }
             />
           </div>
         </div>

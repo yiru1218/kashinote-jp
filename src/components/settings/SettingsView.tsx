@@ -12,7 +12,7 @@ import { Check, Moon, RefreshCw, Sun, Trash2 } from "lucide-react";
 // #endregion
 
 // #region 🏠 Local Assets & Components
-import { fetchGeminiModels } from "../../services/llmAnalysisService";
+import { fetchGeminiModels, fetchOpenAiModels } from "../../services/llmAnalysisService";
 import { useLearningStore } from "../../store/useLearningStore";
 import type { LlmProvider } from "../../types/song";
 import CustomSelect, { type SelectOption } from "../common/CustomSelect";
@@ -24,6 +24,9 @@ const SettingsView = () => {
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [isLoadingModels, setIsLoadingModels] = useState(false);
   const [modelError, setModelError] = useState("");
+  const [availableOpenAiModels, setAvailableOpenAiModels] = useState<string[]>([]);
+  const [isLoadingOpenAiModels, setIsLoadingOpenAiModels] = useState(false);
+  const [openAiModelError, setOpenAiModelError] = useState("");
   // #endregion
 
   // #region 🎣 Hooks
@@ -78,6 +81,39 @@ const SettingsView = () => {
       }
     }
   };
+
+  const handleLoadOpenAiModels = async () => {
+    modelFetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    modelFetchAbortRef.current = controller;
+
+    setOpenAiModelError("");
+    setIsLoadingOpenAiModels(true);
+    try {
+      const models = await fetchOpenAiModels(
+        llmSettings.openAiApiKey,
+        llmSettings.openAiBaseUrl,
+        controller.signal
+      );
+      if (!isMountedRef.current || controller.signal.aborted) return;
+      setAvailableOpenAiModels(models);
+      if (models.length === 0) {
+        setOpenAiModelError("這組 API Key 未回傳可用的 GPT 模型。");
+      } else {
+        showSavedFeedback(`已載入 ${models.length} 個可用 OpenAI 模型。`);
+      }
+    } catch (error) {
+      if (!isMountedRef.current || controller.signal.aborted) return;
+      setOpenAiModelError(error instanceof Error ? error.message : "查詢模型失敗。");
+    } finally {
+      if (modelFetchAbortRef.current === controller) {
+        modelFetchAbortRef.current = null;
+      }
+      if (isMountedRef.current) {
+        setIsLoadingOpenAiModels(false);
+      }
+    }
+  };
   // #endregion
 
   // #region ⚙️ Logic / Handlers
@@ -102,10 +138,54 @@ const SettingsView = () => {
     },
     {
       value: "openai",
-      label: "OpenAI 相容 API",
-      hint: "OpenAI / Groq / OpenRouter / 本地 Ollama",
+      label: "OpenAI (GPT) / 相容 API",
+      hint: "官方 GPT API Key，亦支援 Groq / OpenRouter / 本地 Ollama",
     },
   ];
+
+  const openAiPresetModels: SelectOption[] = [
+    {
+      value: "gpt-6-luna",
+      label: "gpt-6-luna",
+      hint: "推薦：最新 GPT-6 輕量主力、極低費用（約 NT$0.3/首）",
+    },
+    {
+      value: "gpt-5.4-nano",
+      label: "gpt-5.4-nano",
+      hint: "輕量高速：日文與 JSON 輸出穩定（約 NT$0.7/首）",
+    },
+    {
+      value: "gpt-5.4-mini",
+      label: "gpt-5.4-mini",
+      hint: "中階平衡：語氣與長句文法更細膩（約 NT$2.5/首）",
+    },
+    {
+      value: "gpt-6-sol",
+      label: "gpt-6-sol",
+      hint: "高階：最新 GPT-6 中高階、意境賞析更深（約 NT$5.6/首）",
+    },
+  ];
+
+  const openAiModelOptions: SelectOption[] = (() => {
+    const presetMap = new Map(openAiPresetModels.map((item) => [item.value, item]));
+    if (availableOpenAiModels.length === 0) {
+      return openAiPresetModels;
+    }
+    const merged: SelectOption[] = [];
+    const seen = new Set<string>();
+    for (const preset of openAiPresetModels) {
+      if (availableOpenAiModels.includes(preset.value)) {
+        merged.push(preset);
+        seen.add(preset.value);
+      }
+    }
+    for (const modelName of availableOpenAiModels) {
+      if (seen.has(modelName)) continue;
+      merged.push(presetMap.get(modelName) ?? { value: modelName, label: modelName });
+      seen.add(modelName);
+    }
+    return merged;
+  })();
 
   const modelOptions: SelectOption[] = availableModels.map((modelName) => {
     let hint: string | undefined;
@@ -230,6 +310,9 @@ const SettingsView = () => {
               options={providerOptions}
               onChange={(next) => updateLlmSettings({ provider: next as LlmProvider })}
             />
+            <span className="field__hint">
+              Gemini 與 OpenAI (GPT) 的 API Key 會各自獨立保存在本機，切換供應商不會清除另一邊的金鑰。
+            </span>
           </div>
 
           {llmSettings.provider === "gemini" ? (
@@ -295,22 +378,8 @@ const SettingsView = () => {
           ) : (
             <>
               <div className="field">
-                <label htmlFor="openai-base-url" className="field__label">
-                  Base URL
-                </label>
-                <input
-                  id="openai-base-url"
-                  type="text"
-                  className="input"
-                  placeholder="https://api.openai.com/v1"
-                  value={llmSettings.openAiBaseUrl}
-                  onChange={(e) => updateLlmSettings({ openAiBaseUrl: e.target.value })}
-                />
-              </div>
-
-              <div className="field">
                 <label htmlFor="openai-key-input" className="field__label">
-                  API Key
+                  OpenAI (GPT) API Key
                 </label>
                 <input
                   id="openai-key-input"
@@ -323,17 +392,66 @@ const SettingsView = () => {
               </div>
 
               <div className="field">
-                <label htmlFor="openai-model-input" className="field__label">
-                  模型名稱
-                </label>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+                  <label htmlFor="openai-model-input" className="field__label">
+                    模型名稱
+                  </label>
+                  <button
+                    type="button"
+                    className="btn btn--sm"
+                    onClick={() => void handleLoadOpenAiModels()}
+                    disabled={isLoadingOpenAiModels}
+                  >
+                    <RefreshCw size={13} className={isLoadingOpenAiModels ? "spin" : undefined} />
+                    <span>{isLoadingOpenAiModels ? "查詢中" : "查詢可用模型"}</span>
+                  </button>
+                </div>
+
+                <CustomSelect
+                  ariaLabel="選擇 OpenAI GPT 模型"
+                  value={
+                    openAiModelOptions.some((opt) => opt.value === llmSettings.openAiModel)
+                      ? llmSettings.openAiModel
+                      : ""
+                  }
+                  placeholder="選擇推薦或已載入的 GPT 模型..."
+                  options={openAiModelOptions}
+                  onChange={(next) => updateLlmSettings({ openAiModel: next })}
+                />
+
                 <input
                   id="openai-model-input"
                   type="text"
                   className="input"
-                  placeholder="gpt-4o-mini"
+                  placeholder="gpt-6-luna"
                   value={llmSettings.openAiModel}
                   onChange={(e) => updateLlmSettings({ openAiModel: e.target.value })}
                 />
+                {openAiModelError && (
+                  <span className="field__hint" role="alert" style={{ color: "var(--color-error)" }}>
+                    {openAiModelError}
+                  </span>
+                )}
+                <span className="field__hint">
+                  推薦使用 gpt-6-luna（最新 GPT-6 輕量版，費用最低且速度快）；也可點右上角查詢帳號可用清單或手動輸入其他模型 ID。
+                </span>
+              </div>
+
+              <div className="field">
+                <label htmlFor="openai-base-url" className="field__label">
+                  Base URL
+                </label>
+                <input
+                  id="openai-base-url"
+                  type="text"
+                  className="input"
+                  placeholder="https://api.openai.com/v1"
+                  value={llmSettings.openAiBaseUrl}
+                  onChange={(e) => updateLlmSettings({ openAiBaseUrl: e.target.value })}
+                />
+                <span className="field__hint">
+                  使用官方 OpenAI GPT API Key 時維持預設（https://api.openai.com/v1）即可，無需修改。
+                </span>
               </div>
             </>
           )}
