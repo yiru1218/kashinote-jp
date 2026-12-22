@@ -4,7 +4,16 @@
 //* =========================================================================
 
 // #region ⚛️ React Core
-import { memo, useSyncExternalStore, type CSSProperties, type FormEvent, type RefObject } from "react";
+import {
+  memo,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type FormEvent,
+  type KeyboardEvent,
+  type RefObject,
+} from "react";
 // #endregion
 
 // #region 📦 Third-party
@@ -38,16 +47,17 @@ interface PlayerDeckProps {
   onToggleVideoCollapsed: () => void;
   onToggleMute: () => void;
   onClearTimestamps: () => void;
+  onSetSyncOffset: (offsetMs: number) => void;
   onResetSyncOffset: () => void;
   onAlignCurrentLine?: () => void;
   onQuickYoutubeUrlChange: (value: string) => void;
   onAttachYouTube: () => void;
 }
 
-const formatSyncOffsetLabel = (offsetMs: number): string => {
-  if (offsetMs === 0) return "0.0s";
+const formatSyncOffsetInput = (offsetMs: number): string => {
+  if (offsetMs === 0) return "0.0";
   const sign = offsetMs > 0 ? "+" : "-";
-  return `${sign}${(Math.abs(offsetMs) / 1000).toFixed(1)}s`;
+  return `${sign}${(Math.abs(offsetMs) / 1000).toFixed(1)}`;
 };
 
 const PlayerDeck = memo(({
@@ -73,12 +83,14 @@ const PlayerDeck = memo(({
   onToggleVideoCollapsed,
   onToggleMute,
   onClearTimestamps,
+  onSetSyncOffset,
   onResetSyncOffset,
   onAlignCurrentLine,
   onQuickYoutubeUrlChange,
   onAttachYouTube,
 }: PlayerDeckProps) => {
   // #region 💾 Local State
+  const [offsetDraft, setOffsetDraft] = useState(() => formatSyncOffsetInput(syncOffsetMs));
   // #endregion
 
   // #region 🎣 Hooks
@@ -88,6 +100,10 @@ const PlayerDeck = memo(({
     getSnapshotTimeMs,
     getSnapshotTimeMs
   );
+
+  useEffect(() => {
+    setOffsetDraft(formatSyncOffsetInput(syncOffsetMs));
+  }, [syncOffsetMs]);
   // #endregion
 
   // #region 🌐 API Services
@@ -100,6 +116,30 @@ const PlayerDeck = memo(({
   const handleAttachSubmit = (event: FormEvent) => {
     event.preventDefault();
     onAttachYouTube();
+  };
+
+  const commitOffsetDraft = () => {
+    const cleaned = offsetDraft.trim().replace(/s$/i, "");
+    const parsedSec = Number.parseFloat(cleaned);
+    if (!Number.isFinite(parsedSec)) {
+      setOffsetDraft(formatSyncOffsetInput(syncOffsetMs));
+      return;
+    }
+    const clampedMs = Math.max(-60000, Math.min(60000, Math.round(parsedSec * 1000)));
+    onSetSyncOffset(clampedMs);
+    setOffsetDraft(formatSyncOffsetInput(clampedMs));
+  };
+
+  const handleOffsetKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      commitOffsetDraft();
+      event.currentTarget.blur();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      setOffsetDraft(formatSyncOffsetInput(syncOffsetMs));
+      event.currentTarget.blur();
+    }
   };
   // #endregion
 
@@ -210,24 +250,43 @@ const PlayerDeck = memo(({
               {syncedCount > 0 && !isSyncMode && (
                 <div className="player-sync-bar" aria-label="時間軸對齊">
                   <div className="player-sync-bar__meta">
-                    <span className="player-sync-bar__label">時間軸偏移</span>
-                    <button
-                      type="button"
+                    <label htmlFor="player-sync-offset-input" className="player-sync-bar__label">
+                      時間軸偏移
+                    </label>
+                    <div
                       className={
                         syncOffsetMs !== 0
-                          ? "player-sync-bar__value player-sync-bar__value--active num"
-                          : "player-sync-bar__value num"
-                      }
-                      onClick={onResetSyncOffset}
-                      disabled={syncOffsetMs === 0}
-                      title={
-                        syncOffsetMs !== 0
-                          ? "點擊歸零（恢復預設對齊 0.0s）"
-                          : "目前使用預設對齊（0.0s）"
+                          ? "player-sync-bar__input-wrap player-sync-bar__input-wrap--active"
+                          : "player-sync-bar__input-wrap"
                       }
                     >
-                      {formatSyncOffsetLabel(syncOffsetMs)}
-                    </button>
+                      <input
+                        id="player-sync-offset-input"
+                        type="text"
+                        inputMode="decimal"
+                        className="player-sync-bar__input num"
+                        value={offsetDraft}
+                        onChange={(e) => setOffsetDraft(e.target.value)}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onBlur={commitOffsetDraft}
+                        onKeyDown={handleOffsetKeyDown}
+                        aria-label="時間軸偏移秒數（正數延後、負數提前，範圍 -60 到 +60 秒）"
+                        title="輸入偏移秒數後按 Enter（例如 +14.0 或 -1.5，範圍 ±60 秒）"
+                      />
+                      <span className="player-sync-bar__unit" aria-hidden="true">
+                        s
+                      </span>
+                    </div>
+                    {syncOffsetMs !== 0 && (
+                      <button
+                        type="button"
+                        className="player-sync-bar__btn"
+                        onClick={onResetSyncOffset}
+                        title="歸零（恢復預設對齊 0.0s）"
+                      >
+                        歸零
+                      </button>
+                    )}
                   </div>
                   <div className="player-sync-bar__steps">
                     {onAlignCurrentLine && (

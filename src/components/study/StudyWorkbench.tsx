@@ -748,6 +748,14 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
     [song, selectedLineIndex, handleNavigateLine]
   );
 
+  const handleSetSyncOffset = useCallback(
+    (offsetMs: number) => {
+      if (!song) return;
+      updateSongSyncOffset(song.id, offsetMs);
+    },
+    [song, updateSongSyncOffset]
+  );
+
   const handleResetSyncOffset = useCallback(() => {
     if (!song || syncOffsetMs === 0) return;
     updateSongSyncOffset(song.id, 0);
@@ -1263,6 +1271,7 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
           onToggleVideoCollapsed={handleToggleVideoCollapsed}
           onToggleMute={toggleMute}
           onClearTimestamps={handleClearTimestamps}
+          onSetSyncOffset={handleSetSyncOffset}
           onResetSyncOffset={handleResetSyncOffset}
           onAlignCurrentLine={
             selectedLine?.startTimeMs !== undefined ? handleAlignCurrentLine : undefined

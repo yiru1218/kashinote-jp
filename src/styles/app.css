@@ -1816,6 +1816,50 @@
   color: var(--color-accent-ink);
 }
 
+.player-sync-bar__input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  border: var(--rule-hair) solid var(--color-rule-2);
+  background: var(--color-paper);
+  color: var(--color-ink);
+  transition:
+    border-color var(--dur-micro) var(--ease-out),
+    background-color var(--dur-micro) var(--ease-out);
+}
+
+.player-sync-bar__input-wrap--active {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent-soft-ink);
+}
+
+.player-sync-bar__input-wrap:focus-within {
+  border-color: var(--color-focus);
+  outline: 2px solid color-mix(in oklch, var(--color-focus) 24%, transparent);
+  outline-offset: 1px;
+}
+
+.player-sync-bar__input {
+  width: 48px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-align: right;
+  outline: none;
+}
+
+.player-sync-bar__unit {
+  font-size: 0.72rem;
+  font-weight: 600;
+  opacity: 0.72;
+}
+
 .player-sync-bar__steps {
   display: inline-flex;
   align-items: center;
