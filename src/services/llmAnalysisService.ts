@@ -295,31 +295,307 @@ function writeLineCache(key: string, data: CachedLineAnalysis): void {
   }
 }
 
-function buildPrompt(uniqueTexts: string[]): string {
-  const numbered = uniqueTexts.map((text, index) => `${index}: ${text}`).join("\n");
-  return `你是一位精通日文與繁體中文（台灣）的日語教師。請分析以下日文歌詞的每一句，並嚴格回傳 JSON 物件（不要包含 markdown 或任何額外說明文字）。
+interface LlmPromptPayload {
+  systemInstruction: string;
+  userPrompt: string;
+  geminiResponseSchema?: Record<string, unknown>;
+  openAiJsonSchema?: {
+    name: string;
+    strict: boolean;
+    schema: Record<string, unknown>;
+  };
+}
 
-回傳格式必須為：
-{ "lines": [ ... ] }
+export interface SongAnalysisContext {
+  title?: string;
+  artist?: string;
+}
+
+const LINE_ANALYSIS_SYSTEM_PROMPT = `你是一位精通日文與繁體中文（台灣）的日語教師。請分析使用者提供的日文歌詞，並嚴格回傳符合規範的 JSON 物件（不要包含 markdown 或任何額外說明文字）。
+
+回傳格式必須為：{ "lines": [ ... ] }
 
 規則：
-- lines 陣列長度與 index（從 0 開始的整數）必須完整對應每一句輸入，不可遺漏、重複或合併句子。
-- translationZh：自然流暢的繁體中文（台灣）意譯（純英文或外語句亦提供自然中譯）。
-- rubySegments：依序將原句完整拆段，所有 text 依序拼接必須完全等於原句（含空白與標點）。僅對漢字或熟字訓（如「今日」→「きょう」）填 { "text": "漢字", "reading": "平假名讀音" }，送假名請拆分出來不要與漢字合併（例：「食べる」拆為 { "text": "食", "reading": "た" } 與 { "text": "べる" }）；純平假名、片假名、英文、數字與標點只填 { "text": "..." }，不要填 reading。
-- tokens：按原句出現順序抽取關鍵單字陣列（略過純標點；純外語或純擬聲詞句可回傳 []），每項含：
-  - surface：原句中實際出現的逐字連續子字串（保留原本活用形，不可改寫或補字）
-  - reading：surface 的平假名讀音
-  - baseForm：辭書形（原形）；無活用詞與 surface 相同
-  - partOfSpeech：簡短中文詞性（如名詞、動詞、い形容詞、な形容詞、副詞、助詞、助動詞、接續詞、代名詞、感動詞、慣用語）
-  - meaningZh：依本句語境的簡明繁體中文（台灣）釋義
-  - jlptLevel：N5～N1，不確定請留空字串 ""
-- grammarPoints：每句擷取 0～3 個重點文法陣列（若該句無明顯文法重點或為純外語／極短嘆詞，請直接回傳 []，勿勉強湊數），每項含：
-  - pattern：僅寫簡短日文句型名稱，不要加括號中文註解
-  - explanationZh：以繁體中文（台灣）完整說明文法、方言、口語縮略或語氣用法
-  - exampleInLine：必須是原句中實際出現的逐字連續子字串，只取該文法對應的最小精準片段（例：「～のか」填「のか」、「～ていく」若原句為「ぼやけてく」填「てく」、「～に暮れる」填「に暮れた」、「名詞＋で」填「顔で」），不要填整個子句或整句歌詞，也不可自行還原省略字
+1. lines 陣列長度與 index（從 0 開始的整數）必須完整對應「待分析歌詞」中的每一句，不可遺漏、重複或合併句子；若提供「歌曲資訊」或「前文語境」，僅供人稱、語氣與讀音判斷參考，切勿將其輸出至 lines 中。
+2. translationZh：自然流暢的繁體中文（台灣）意譯（純英文或外語句亦提供自然中譯）。
+3. rubySegments：依序將原句完整拆段，所有 text 依序拼接必須完全等於原句（含空白與標點）。
+   - 僅對漢字或熟字訓（如「今日」→「きょう」）填 { "text": "漢字", "reading": "平假名讀音" }。
+   - 送假名請拆分出來不要與漢字合併（例：「食べる」→ { "text": "食", "reading": "た" }、{ "text": "べる" }）。
+   - 詞彙中間夾雜平假名時（如「振り返る」、「引っ張って」），請依個別漢字拆段，勿將中間假名合併標音（例：「振り返る」→「振(ふ)」「り」「返(かえ)」「る」）。
+   - 純平假名、片假名、英文、數字與標點只填 { "text": "..." }，不要填 reading（或設為 null）。
+4. tokens：按原句出現順序抽取關鍵單字陣列（略過純標點；純外語或純擬聲詞句可回傳 []）。
+   - 收錄粒度：以實詞（名詞、動詞、い形容詞、な形容詞、副詞、代名詞、感動詞、慣用語）為主；單字助詞或接續詞僅在具特殊語氣或學習價值時收錄，避免重複拆解基礎助詞（如一般格助詞 の／に／を／が／は）。
+   - surface：原句中實際出現的逐字連續子字串（保留原本活用形，不可改寫或補字）。
+   - reading：surface 的平假名讀音。
+   - baseForm：辭書形（原形）；無活用詞與 surface 相同。
+   - partOfSpeech：簡短中文詞性（如名詞、動詞、い形容詞、な形容詞、副詞、助詞、助動詞、接續詞、代名詞、感動詞、慣用語）。
+   - meaningZh：依本句語境的簡明繁體中文（台灣）釋義。
+   - jlptLevel：N5～N1，不確定請留空字串 ""。
+5. grammarPoints：每句擷取 0～3 個重點文法陣列（若無明顯文法重點或為純外語／極短嘆詞，請直接回傳 []，勿勉強湊數）。
+   - pattern：僅寫簡短日文句型名稱，不要加括號中文註解。
+   - explanationZh：以繁體中文（台灣）完整說明文法、方言、口語縮略或語氣用法。
+   - exampleInLine：必須是原句中實際出現的逐字連續子字串，只取該文法對應的最小精準片段（例：「～のか」填「のか」、「～ていく」若原句為「ぼやけてく」填「てく」、「～に暮れる」填「に暮れた」、「名詞＋で」填「顔で」），不要填整個子句或整句歌詞，也不可自行還原省略字。
 
-待分析歌詞：
-${numbered}`;
+輸出範例（輸入「0: 振り返ってく夜に」）：
+{
+  "lines": [
+    {
+      "index": 0,
+      "translationZh": "在逐漸回望的夜裡",
+      "rubySegments": [
+        { "text": "振", "reading": "ふ" },
+        { "text": "り" },
+        { "text": "返", "reading": "かえ" },
+        { "text": "ってく" },
+        { "text": "夜", "reading": "よる" },
+        { "text": "に" }
+      ],
+      "tokens": [
+        {
+          "surface": "振り返って",
+          "reading": "ふりかえって",
+          "baseForm": "振り返る",
+          "partOfSpeech": "動詞",
+          "meaningZh": "回頭看、回顧",
+          "jlptLevel": "N3"
+        },
+        {
+          "surface": "夜",
+          "reading": "よる",
+          "baseForm": "夜",
+          "partOfSpeech": "名詞",
+          "meaningZh": "夜晚",
+          "jlptLevel": "N5"
+        }
+      ],
+      "grammarPoints": [
+        {
+          "pattern": "～ていく",
+          "explanationZh": "「～ていく」的口語縮略形「～てく」，表示動作或狀態隨時間持續發展下去。",
+          "exampleInLine": "ってく"
+        }
+      ]
+    }
+  ]
+}`;
+
+const LINE_ANALYSIS_GEMINI_SCHEMA: Record<string, unknown> = {
+  type: "OBJECT",
+  required: ["lines"],
+  properties: {
+    lines: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        required: ["index", "translationZh", "rubySegments", "tokens", "grammarPoints"],
+        properties: {
+          index: { type: "INTEGER" },
+          translationZh: { type: "STRING" },
+          rubySegments: {
+            type: "ARRAY",
+            items: {
+              type: "OBJECT",
+              required: ["text"],
+              properties: {
+                text: { type: "STRING" },
+                reading: { type: "STRING" },
+              },
+            },
+          },
+          tokens: {
+            type: "ARRAY",
+            items: {
+              type: "OBJECT",
+              required: ["surface", "reading", "baseForm", "partOfSpeech", "meaningZh", "jlptLevel"],
+              properties: {
+                surface: { type: "STRING" },
+                reading: { type: "STRING" },
+                baseForm: { type: "STRING" },
+                partOfSpeech: { type: "STRING" },
+                meaningZh: { type: "STRING" },
+                jlptLevel: { type: "STRING" },
+              },
+            },
+          },
+          grammarPoints: {
+            type: "ARRAY",
+            items: {
+              type: "OBJECT",
+              required: ["pattern", "explanationZh"],
+              properties: {
+                pattern: { type: "STRING" },
+                explanationZh: { type: "STRING" },
+                exampleInLine: { type: "STRING" },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+};
+
+const LINE_ANALYSIS_OPENAI_SCHEMA = {
+  name: "lyric_line_analysis",
+  strict: true,
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["lines"],
+    properties: {
+      lines: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["index", "translationZh", "rubySegments", "tokens", "grammarPoints"],
+          properties: {
+            index: { type: "integer" },
+            translationZh: { type: "string" },
+            rubySegments: {
+              type: "array",
+              items: {
+                type: "object",
+                additionalProperties: false,
+                required: ["text", "reading"],
+                properties: {
+                  text: { type: "string" },
+                  reading: { type: ["string", "null"] },
+                },
+              },
+            },
+            tokens: {
+              type: "array",
+              items: {
+                type: "object",
+                additionalProperties: false,
+                required: ["surface", "reading", "baseForm", "partOfSpeech", "meaningZh", "jlptLevel"],
+                properties: {
+                  surface: { type: "string" },
+                  reading: { type: "string" },
+                  baseForm: { type: "string" },
+                  partOfSpeech: { type: "string" },
+                  meaningZh: { type: "string" },
+                  jlptLevel: { type: "string" },
+                },
+              },
+            },
+            grammarPoints: {
+              type: "array",
+              items: {
+                type: "object",
+                additionalProperties: false,
+                required: ["pattern", "explanationZh", "exampleInLine"],
+                properties: {
+                  pattern: { type: "string" },
+                  explanationZh: { type: "string" },
+                  exampleInLine: { type: ["string", "null"] },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+};
+
+const MOOD_GUIDE_SYSTEM_PROMPT = `你是一位精通日文歌詞賞析與日語語感教學的老師。請嚴格依據使用者提供的日文歌詞文本，以繁體中文（台灣）撰寫精煉且有深度的曲目意境導讀，並嚴格回傳 JSON 物件（不要包含 markdown 或任何額外說明文字；不要捏造歌詞未出現的劇情或外部背景）。
+
+欄位規範：
+- moodTags：2 到 4 個緊扣本曲情感與場景的簡短氛圍標籤，每個 2 到 5 字。
+- themeZh：2 到 3 句精煉說明這首歌的核心主題、敘事視角與情感張力。
+- toneStyleZh：2 句說明日文語氣與用詞特色（如自稱詞、口語縮略、助詞省略、語氣詞或修辭手法，幫助學習者理解語感）。
+- keyMotifs：最多 3 個日文關鍵意象詞物件陣列，每項含：
+  - term：必須實際出現於歌詞中的原詞本身，勿杜撰未出現的詞，也不要附帶括號讀音或中文翻譯。
+  - meaningZh：簡短一句繁體中文（台灣）說明該詞在歌中的象徵意涵。`;
+
+const MOOD_GUIDE_GEMINI_SCHEMA: Record<string, unknown> = {
+  type: "OBJECT",
+  required: ["moodTags", "themeZh", "toneStyleZh", "keyMotifs"],
+  properties: {
+    moodTags: {
+      type: "ARRAY",
+      items: { type: "STRING" },
+    },
+    themeZh: { type: "STRING" },
+    toneStyleZh: { type: "STRING" },
+    keyMotifs: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        required: ["term", "meaningZh"],
+        properties: {
+          term: { type: "STRING" },
+          meaningZh: { type: "STRING" },
+        },
+      },
+    },
+  },
+};
+
+const MOOD_GUIDE_OPENAI_SCHEMA = {
+  name: "song_mood_guide",
+  strict: true,
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["moodTags", "themeZh", "toneStyleZh", "keyMotifs"],
+    properties: {
+      moodTags: {
+        type: "array",
+        items: { type: "string" },
+      },
+      themeZh: { type: "string" },
+      toneStyleZh: { type: "string" },
+      keyMotifs: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["term", "meaningZh"],
+          properties: {
+            term: { type: "string" },
+            meaningZh: { type: "string" },
+          },
+        },
+      },
+    },
+  },
+};
+
+function buildLineAnalysisPayload(
+  uniqueTexts: string[],
+  options?: {
+    songContext?: SongAnalysisContext;
+    precedingContext?: string[];
+  }
+): LlmPromptPayload {
+  const sections: string[] = [];
+
+  const title = options?.songContext?.title?.trim();
+  const artist = options?.songContext?.artist?.trim();
+  if (title || artist) {
+    const metaLines: string[] = [];
+    if (title) metaLines.push(`歌曲：${title}`);
+    if (artist) metaLines.push(`歌手：${artist}`);
+    sections.push(`歌曲資訊（僅供語境與讀音參考，請勿輸出）：\n${metaLines.join("\n")}`);
+  }
+
+  const preceding = (options?.precedingContext ?? []).filter(Boolean);
+  if (preceding.length > 0) {
+    sections.push(`前文語境（僅供人稱與語氣參考，請勿分析或輸出）：\n${preceding.join("\n")}`);
+  }
+
+  const numbered = uniqueTexts.map((text, index) => `${index}: ${text}`).join("\n");
+  sections.push(`待分析歌詞（請嚴格對應編號 0～${uniqueTexts.length - 1}）：\n${numbered}`);
+
+  return {
+    systemInstruction: LINE_ANALYSIS_SYSTEM_PROMPT,
+    userPrompt: sections.join("\n\n"),
+    geminiResponseSchema: LINE_ANALYSIS_GEMINI_SCHEMA,
+    openAiJsonSchema: LINE_ANALYSIS_OPENAI_SCHEMA,
+  };
 }
 
 function parseJsonText<T>(rawText: string): T {
@@ -349,7 +625,7 @@ function extractJsonObject(rawText: string): { lines: RawLineAnalysis[] } {
 }
 
 async function requestJsonFromGemini(
-  prompt: string,
+  payload: LlmPromptPayload,
   settings: LlmSettings,
   signal?: AbortSignal
 ): Promise<string> {
@@ -359,6 +635,14 @@ async function requestJsonFromGemini(
   }
   const model = settings.geminiModel.trim() || "gemini-3.8-flash";
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+
+  const generationConfig: Record<string, unknown> = {
+    temperature: 0.2,
+    responseMimeType: "application/json",
+  };
+  if (payload.geminiResponseSchema) {
+    generationConfig.responseSchema = payload.geminiResponseSchema;
+  }
 
   // 透過 HTTP Header 傳遞金鑰，避免暴露於 URL Query String
   const response = await fetchWithRetry(
@@ -370,11 +654,11 @@ async function requestJsonFromGemini(
         "x-goog-api-key": apiKey,
       },
       body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.2,
-          responseMimeType: "application/json",
+        systemInstruction: {
+          parts: [{ text: payload.systemInstruction }],
         },
+        contents: [{ role: "user", parts: [{ text: payload.userPrompt }] }],
+        generationConfig,
       }),
     },
     { signal }
@@ -396,7 +680,7 @@ async function requestJsonFromGemini(
 }
 
 async function requestJsonFromOpenAi(
-  prompt: string,
+  payload: LlmPromptPayload,
   settings: LlmSettings,
   signal?: AbortSignal
 ): Promise<string> {
@@ -407,13 +691,20 @@ async function requestJsonFromOpenAi(
   const baseUrl = validateOpenAiBaseUrl(settings.openAiBaseUrl);
   const model = settings.openAiModel.trim() || "gpt-6-luna";
   const isFixedTemperatureModel = /^(gpt-[56]|o[134])/i.test(model);
+  const isOfficialOpenAi = /^https:\/\/api\.openai\.com(\/|$)/i.test(baseUrl);
+
+  // 官方 OpenAI 端點啟用 strict json_schema，第三方或本機相容端點維持 json_object 以保相容性
+  const responseFormat =
+    isOfficialOpenAi && payload.openAiJsonSchema
+      ? { type: "json_schema", json_schema: payload.openAiJsonSchema }
+      : { type: "json_object" };
 
   const requestBody: Record<string, unknown> = {
     model,
-    response_format: { type: "json_object" },
+    response_format: responseFormat,
     messages: [
-      { role: "system", content: "You respond with valid JSON only." },
-      { role: "user", content: prompt },
+      { role: "system", content: payload.systemInstruction },
+      { role: "user", content: payload.userPrompt },
     ],
   };
   if (!isFixedTemperatureModel) {
@@ -449,20 +740,20 @@ async function requestJsonFromOpenAi(
 }
 
 async function callGemini(
-  prompt: string,
+  payload: LlmPromptPayload,
   settings: LlmSettings,
   signal?: AbortSignal
 ): Promise<RawLineAnalysis[]> {
-  const text = await requestJsonFromGemini(prompt, settings, signal);
+  const text = await requestJsonFromGemini(payload, settings, signal);
   return extractJsonObject(text).lines;
 }
 
 async function callOpenAiCompatible(
-  prompt: string,
+  payload: LlmPromptPayload,
   settings: LlmSettings,
   signal?: AbortSignal
 ): Promise<RawLineAnalysis[]> {
-  const text = await requestJsonFromOpenAi(prompt, settings, signal);
+  const text = await requestJsonFromOpenAi(payload, settings, signal);
   return extractJsonObject(text).lines;
 }
 
@@ -569,6 +860,7 @@ export async function analyzeLyricLines(
   options?: {
     forceRefresh?: boolean;
     signal?: AbortSignal;
+    songContext?: SongAnalysisContext;
     onProgress?: (done: number, total: number) => void;
     onPartialPatches?: (patchesByLineId: Record<string, LineAnalysisPatch>) => void;
     onPartialResult?: (partialLines: LyricLine[]) => void;
@@ -641,6 +933,9 @@ export async function analyzeLyricLines(
   }
 
   // 2. 僅將尚未快取的唯一句子分批（每批最多 12 句）送給 LLM，每批完成立即以欄位級 patch 回寫
+  const uniqueIndexByText = new Map<string, number>();
+  uniqueTexts.forEach((text, idx) => uniqueIndexByText.set(text, idx));
+
   const chunkSize = 12;
   for (let start = 0; start < pendingTexts.length; start += chunkSize) {
     if (options?.signal?.aborted) {
@@ -648,11 +943,18 @@ export async function analyzeLyricLines(
     }
 
     const chunk = pendingTexts.slice(start, start + chunkSize);
-    const prompt = buildPrompt(chunk);
+    const firstUniqueIdx = uniqueIndexByText.get(chunk[0]) ?? 0;
+    const precedingContext =
+      firstUniqueIdx > 0 ? uniqueTexts.slice(Math.max(0, firstUniqueIdx - 2), firstUniqueIdx) : [];
+
+    const payload = buildLineAnalysisPayload(chunk, {
+      songContext: options?.songContext,
+      precedingContext,
+    });
     const rawChunk =
       settings.provider === "gemini"
-        ? await callGemini(prompt, settings, options?.signal)
-        : await callOpenAiCompatible(prompt, settings, options?.signal);
+        ? await callGemini(payload, settings, options?.signal)
+        : await callOpenAiCompatible(payload, settings, options?.signal);
 
     // 偵測模型是否誤回傳 1-based index（全數落在 1..chunk.length 且不含 0）
     const numericIndices = rawChunk
@@ -711,28 +1013,21 @@ export async function analyzeSongMoodGuide(
     throw new Error("此歌曲尚無歌詞內容，無法生成意境導讀。");
   }
 
-  const prompt = `你是一位精通日文歌詞賞析與日語語感教學的老師。請嚴格依據下方提供的日文歌詞文本，以繁體中文（台灣）撰寫精煉且有深度的曲目意境導讀，並嚴格回傳 JSON 物件（不要包含 markdown 或任何額外說明文字；不要捏造歌詞未出現的劇情或外部背景）。
-
-歌曲：${songTitle}
+  const payload: LlmPromptPayload = {
+    systemInstruction: MOOD_GUIDE_SYSTEM_PROMPT,
+    userPrompt: `歌曲：${songTitle}
 歌手：${artist}
 
-請回傳以下 JSON 結構：
-{
-  "moodTags": ["2到4個緊扣本曲情感與場景的簡短氛圍標籤，每個2到5字"],
-  "themeZh": "2到3句精煉說明這首歌的核心主題、敘事視角與情感張力",
-  "toneStyleZh": "2句說明日文語氣與用詞特色（如自稱詞、口語縮略、助詞省略、語氣詞或修辭手法，幫助學習者理解語感）",
-  "keyMotifs": [
-    { "term": "必須實際出現於上方歌詞中的日文關鍵意象詞（最多3個，勿杜撰未出現的詞）", "meaningZh": "簡短一句說明該詞在歌中的象徵意涵" }
-  ]
-}
-
-歌詞內容：
-${uniqueLyrics.join("\n")}`;
+歌詞內容（去重後節錄，最多 60 句）：
+${uniqueLyrics.join("\n")}`,
+    geminiResponseSchema: MOOD_GUIDE_GEMINI_SCHEMA,
+    openAiJsonSchema: MOOD_GUIDE_OPENAI_SCHEMA,
+  };
 
   const rawText =
     settings.provider === "gemini"
-      ? await requestJsonFromGemini(prompt, settings, signal)
-      : await requestJsonFromOpenAi(prompt, settings, signal);
+      ? await requestJsonFromGemini(payload, settings, signal)
+      : await requestJsonFromOpenAi(payload, settings, signal);
 
   const parsed = parseJsonText<{
     moodTags?: unknown;

@@ -514,6 +514,10 @@ const StudyWorkbench = ({ onOpenImportModal }: StudyWorkbenchProps) => {
         const analyzedLines = await analyzeLyricLines(song.lines, llmSettings, {
           forceRefresh,
           signal: controller.signal,
+          songContext: {
+            title: targetSongTitle,
+            artist: targetSongArtist,
+          },
           onProgress: (done, total) => {
             setSongAnalyzingProgress(targetSongId, { done, total });
           },
