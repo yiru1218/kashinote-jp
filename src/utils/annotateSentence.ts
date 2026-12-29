@@ -38,10 +38,75 @@ interface PositionedRuby {
 
 const HIRAGANA_CHAR_RE = /^[\u3040-\u309fー]$/;
 const KANJI_RE = /[\u3400-\u9fff々ヶヵ]/;
+const NON_RUBY_EDGE_RE = /^[\s\u3000、。，．！？!?「」『』（）()［］[\]・…—―〜～♪♫"']+$/;
+
+function katakanaToHiragana(str: string): string {
+  return str.replace(/[\u30a1-\u30f6]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0x60));
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function countKanji(str: string): number {
+  let count = 0;
+  for (const ch of Array.from(str)) {
+    if (KANJI_RE.test(ch)) count += 1;
+  }
+  return count;
+}
+
+/**
+ * 嘗試依內嵌平假名錨點拆分「漢字＋平假名＋漢字」複合區段
+ * 例如：「飽き飽」(あきあ) → 飽(あ)＋き＋飽(あ)、「振り返」(ふりかえ) → 振(ふ)＋り＋返(かえ)
+ */
+function splitMixedKanjiHiragana(coreText: string, coreReading: string): RubySegment[] | null {
+  const runs: Array<{ text: string; isHiragana: boolean }> = [];
+  for (const ch of Array.from(coreText)) {
+    const isHira = HIRAGANA_CHAR_RE.test(ch);
+    const last = runs[runs.length - 1];
+    if (last && last.isHiragana === isHira) {
+      last.text += ch;
+    } else {
+      runs.push({ text: ch, isHiragana: isHira });
+    }
+  }
+
+  // 至少需包含 2 個漢字段與 1 個中間平假名錨點，並限制段數與長度防止正則回溯
+  const hasInternalHiragana = runs.some((r) => r.isHiragana);
+  const kanjiRunCount = runs.filter((r) => !r.isHiragana && KANJI_RE.test(r.text)).length;
+  if (!hasInternalHiragana || kanjiRunCount < 2 || kanjiRunCount > 6 || coreText.length > 24) {
+    return null;
+  }
+
+  const pattern =
+    "^" +
+    runs.map((r) => (r.isHiragana ? escapeRegExp(r.text) : "(.+?)")).join("") +
+    "$";
+  const match = new RegExp(pattern).exec(coreReading);
+  if (!match) return null;
+
+  const result: RubySegment[] = [];
+  let groupIndex = 1;
+  for (const run of runs) {
+    if (run.isHiragana) {
+      result.push({ text: run.text });
+    } else {
+      const segReading = match[groupIndex] ?? "";
+      groupIndex += 1;
+      if (segReading && KANJI_RE.test(run.text) && run.text !== segReading) {
+        result.push({ text: run.text, reading: segReading });
+      } else {
+        result.push({ text: run.text });
+      }
+    }
+  }
+  return result;
+}
 
 /**
  * 自動剝離漢字振假名區段前後共用的平假名（送假名／接頭辭），
- * 避免出現「引っぱって(ひっぱって)」或「解れた(ほつれた)」重複標音。
+ * 並拆分中間夾雜平假名的複合詞（如「飽き飽き」「振り返る」），避免標音錯位或重複。
  */
 export function normalizeRubySegments(rubySegments?: RubySegment[]): RubySegment[] {
   if (!rubySegments || rubySegments.length === 0) return [];
@@ -60,42 +125,112 @@ export function normalizeRubySegments(rubySegments?: RubySegment[]): RubySegment
     const textChars = Array.from(segment.text);
     const readingChars = Array.from(rawReading);
 
+    // 先分離前後純空白或標點（避免「 摩天楼」「摩天楼。」跨越單字邊界導致 sliceRubyPieces 丟棄讀音）
+    let edgeLeadLen = 0;
+    while (edgeLeadLen < textChars.length - 1 && NON_RUBY_EDGE_RE.test(textChars[edgeLeadLen])) {
+      edgeLeadLen += 1;
+    }
+    let edgeTrailLen = 0;
+    while (
+      edgeTrailLen < textChars.length - edgeLeadLen - 1 &&
+      NON_RUBY_EDGE_RE.test(textChars[textChars.length - 1 - edgeTrailLen])
+    ) {
+      edgeTrailLen += 1;
+    }
+
+    if (edgeLeadLen > 0) {
+      normalized.push({ text: textChars.slice(0, edgeLeadLen).join("") });
+    }
+
+    const trimmedTextChars = textChars.slice(edgeLeadLen, textChars.length - edgeTrailLen);
+    let rStart = 0;
+    let rEnd = readingChars.length;
+    while (rStart < rEnd - 1 && NON_RUBY_EDGE_RE.test(readingChars[rStart])) {
+      rStart += 1;
+    }
+    while (rEnd > rStart + 1 && NON_RUBY_EDGE_RE.test(readingChars[rEnd - 1])) {
+      rEnd -= 1;
+    }
+    const trimmedReadingChars = readingChars.slice(rStart, rEnd);
+
     let prefixLen = 0;
     while (
-      prefixLen < textChars.length - 1 &&
-      prefixLen < readingChars.length - 1 &&
-      HIRAGANA_CHAR_RE.test(textChars[prefixLen]) &&
-      textChars[prefixLen] === readingChars[prefixLen]
+      prefixLen < trimmedTextChars.length - 1 &&
+      prefixLen < trimmedReadingChars.length - 1 &&
+      !KANJI_RE.test(trimmedTextChars[prefixLen]) &&
+      katakanaToHiragana(trimmedTextChars[prefixLen]) ===
+        katakanaToHiragana(trimmedReadingChars[prefixLen])
     ) {
       prefixLen += 1;
     }
 
     let suffixLen = 0;
     while (
-      suffixLen < textChars.length - prefixLen - 1 &&
-      suffixLen < readingChars.length - prefixLen - 1 &&
-      HIRAGANA_CHAR_RE.test(textChars[textChars.length - 1 - suffixLen]) &&
-      textChars[textChars.length - 1 - suffixLen] === readingChars[readingChars.length - 1 - suffixLen]
+      suffixLen < trimmedTextChars.length - prefixLen - 1 &&
+      suffixLen < trimmedReadingChars.length - prefixLen - 1 &&
+      !KANJI_RE.test(trimmedTextChars[trimmedTextChars.length - 1 - suffixLen]) &&
+      katakanaToHiragana(trimmedTextChars[trimmedTextChars.length - 1 - suffixLen]) ===
+        katakanaToHiragana(trimmedReadingChars[trimmedReadingChars.length - 1 - suffixLen])
     ) {
       suffixLen += 1;
     }
 
     if (prefixLen > 0) {
-      normalized.push({ text: textChars.slice(0, prefixLen).join("") });
+      normalized.push({ text: trimmedTextChars.slice(0, prefixLen).join("") });
     }
 
-    const coreText = textChars.slice(prefixLen, textChars.length - suffixLen).join("");
-    const coreReading = readingChars.slice(prefixLen, readingChars.length - suffixLen).join("");
+    const coreTextChars = trimmedTextChars.slice(prefixLen, trimmedTextChars.length - suffixLen);
+    // 若殘餘漢字段前後仍誤黏了純平假名（例如 LLM 誤輸出 { text: "き飽", reading: "あ" }），僅從 text 剝離
+    let extraLeadHira = 0;
+    while (
+      extraLeadHira < coreTextChars.length - 1 &&
+      HIRAGANA_CHAR_RE.test(coreTextChars[extraLeadHira])
+    ) {
+      extraLeadHira += 1;
+    }
+    let extraTrailHira = 0;
+    while (
+      extraTrailHira < coreTextChars.length - extraLeadHira - 1 &&
+      HIRAGANA_CHAR_RE.test(coreTextChars[coreTextChars.length - 1 - extraTrailHira])
+    ) {
+      extraTrailHira += 1;
+    }
+
+    if (extraLeadHira > 0) {
+      normalized.push({ text: coreTextChars.slice(0, extraLeadHira).join("") });
+    }
+
+    const coreText = coreTextChars
+      .slice(extraLeadHira, coreTextChars.length - extraTrailHira)
+      .join("");
+    const coreReading = trimmedReadingChars
+      .slice(prefixLen, trimmedReadingChars.length - suffixLen)
+      .join("");
     if (coreText) {
       if (coreReading && KANJI_RE.test(coreText) && coreText !== coreReading) {
-        normalized.push({ text: coreText, reading: coreReading });
+        const splitPieces = splitMixedKanjiHiragana(coreText, coreReading);
+        if (splitPieces) {
+          normalized.push(...splitPieces);
+        } else {
+          normalized.push({ text: coreText, reading: coreReading });
+        }
       } else {
         normalized.push({ text: coreText });
       }
     }
 
+    if (extraTrailHira > 0) {
+      normalized.push({
+        text: coreTextChars.slice(coreTextChars.length - extraTrailHira).join(""),
+      });
+    }
+
     if (suffixLen > 0) {
-      normalized.push({ text: textChars.slice(textChars.length - suffixLen).join("") });
+      normalized.push({ text: trimmedTextChars.slice(trimmedTextChars.length - suffixLen).join("") });
+    }
+
+    if (edgeTrailLen > 0) {
+      normalized.push({ text: textChars.slice(textChars.length - edgeTrailLen).join("") });
     }
   }
 
@@ -144,6 +279,126 @@ function buildPositionedRuby(originalText: string, rubySegments?: RubySegment[])
   }
 
   return result;
+}
+
+/**
+ * 若 rubySegments 遺漏部分漢字讀音，利用 tokens 的 surface／reading 自動補齊未覆蓋的漢字振假名
+ */
+function fillMissingPositionedRubyFromTokens(
+  originalText: string,
+  positionedRuby: PositionedRuby[],
+  tokens?: LyricToken[]
+): PositionedRuby[] {
+  if (!tokens || tokens.length === 0 || !KANJI_RE.test(originalText)) {
+    return positionedRuby;
+  }
+
+  const merged: PositionedRuby[] = [...positionedRuby];
+  const hasOverlap = (start: number, end: number): boolean =>
+    merged.some((seg) => seg.start < end && seg.end > start);
+
+  // 偵測明顯截斷／錯位的舊有 ruby 區段（例如「飽き飽き」被誤標成單字「あ」），允許以完整的 token 讀音覆寫
+  const isSuspectCorruptedRuby = (seg: PositionedRuby): boolean => {
+    if (!seg.reading) return false;
+    const kanjiCount = countKanji(seg.text);
+    const hasHiragana = Array.from(seg.text).some((ch) => HIRAGANA_CHAR_RE.test(ch));
+    return hasHiragana && kanjiCount >= 2 && Array.from(seg.reading).length < kanjiCount;
+  };
+
+  const candidates = tokens
+    .map((token, index) => ({
+      surface: token.surface?.trim() ?? "",
+      reading: katakanaToHiragana(token.reading?.trim() ?? ""),
+      index,
+    }))
+    .filter(
+      (item) =>
+        item.surface.length > 0 &&
+        item.reading.length > 0 &&
+        item.surface !== item.reading &&
+        KANJI_RE.test(item.surface)
+    )
+    .sort((a, b) => b.surface.length - a.surface.length || a.index - b.index);
+
+  for (const candidate of candidates) {
+    const pieces = normalizeRubySegments([{ text: candidate.surface, reading: candidate.reading }]);
+    const kanjiPieces = pieces.filter((p) => p.reading && KANJI_RE.test(p.text));
+    if (kanjiPieces.length === 0) continue;
+
+    let searchFrom = 0;
+    while (searchFrom < originalText.length) {
+      const foundAt = originalText.indexOf(candidate.surface, searchFrom);
+      if (foundAt < 0) break;
+      const surfaceEnd = foundAt + candidate.surface.length;
+
+      // 若該單字範圍內僅有明顯異常截斷的舊 ruby，先移除再由 token 拆出的乾淨振假名補位
+      const overlapping = merged.filter((seg) => seg.start < surfaceEnd && seg.end > foundAt);
+      if (
+        overlapping.length > 0 &&
+        overlapping.every((seg) => seg.start >= foundAt && seg.end <= surfaceEnd && isSuspectCorruptedRuby(seg))
+      ) {
+        for (let i = merged.length - 1; i >= 0; i -= 1) {
+          if (overlapping.includes(merged[i])) {
+            merged.splice(i, 1);
+          }
+        }
+      }
+
+      let localCursor = 0;
+      for (const piece of pieces) {
+        if (!piece.text) continue;
+        const pieceOffset = candidate.surface.indexOf(piece.text, localCursor);
+        if (pieceOffset < 0) continue;
+        localCursor = pieceOffset + piece.text.length;
+
+        if (!piece.reading || !KANJI_RE.test(piece.text)) continue;
+        const absStart = foundAt + pieceOffset;
+        const absEnd = absStart + piece.text.length;
+        if (!hasOverlap(absStart, absEnd)) {
+          merged.push({
+            start: absStart,
+            end: absEnd,
+            text: piece.text,
+            reading: piece.reading,
+          });
+        }
+      }
+
+      searchFrom = surfaceEnd;
+    }
+  }
+
+  merged.sort((a, b) => a.start - b.start);
+  return merged;
+}
+
+/**
+ * 將 rubySegments 與 tokens 合併補齊，回傳完整覆蓋 originalText 的 RubySegment 陣列
+ */
+export function enrichRubySegmentsWithTokens(
+  originalText: string,
+  rubySegments?: RubySegment[],
+  tokens?: LyricToken[]
+): RubySegment[] {
+  const baseRuby = buildPositionedRuby(originalText, rubySegments);
+  const enriched = fillMissingPositionedRubyFromTokens(originalText, baseRuby, tokens);
+  if (enriched.length === 0) {
+    return normalizeRubySegments(rubySegments);
+  }
+
+  const segments: RubySegment[] = [];
+  let cursor = 0;
+  for (const seg of enriched) {
+    if (seg.start > cursor) {
+      segments.push({ text: originalText.slice(cursor, seg.start) });
+    }
+    segments.push(seg.reading ? { text: seg.text, reading: seg.reading } : { text: seg.text });
+    cursor = seg.end;
+  }
+  if (cursor < originalText.length) {
+    segments.push({ text: originalText.slice(cursor) });
+  }
+  return segments;
 }
 
 function sliceRubyPieces(
@@ -524,7 +779,11 @@ export function buildAnnotatedSentence(
   const sameGrammarList = (a: number[], b: number[]): boolean =>
     a.length === b.length && a.every((val, idx) => val === b[idx]);
 
-  const positionedRuby = buildPositionedRuby(originalText, rubySegments);
+  const positionedRuby = fillMissingPositionedRubyFromTokens(
+    originalText,
+    buildPositionedRuby(originalText, rubySegments),
+    tokens
+  );
   const spans: AnnotatedSpan[] = [];
   let start = 0;
 

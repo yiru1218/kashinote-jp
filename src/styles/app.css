@@ -2061,6 +2061,10 @@
   color: var(--color-ink);
 }
 
+.analysis-hero__jp ruby {
+  ruby-position: over;
+}
+
 .analysis-hero__jp rt {
   font-family: var(--font-lyric);
   font-size: 0.46em;
@@ -2634,6 +2638,10 @@
   transition: color var(--dur-micro) var(--ease-out);
 }
 
+.inline-mark__content {
+  display: inline;
+}
+
 /* 單字（Threads 風格細筆觸斜切螢光筆）：平常僅顯示細底線，hover／已收藏時才亮出螢光筆重點 */
 .inline-mark--token {
   --hl-bottom: 7px;
@@ -2700,7 +2708,7 @@
 }
 
 .inline-mark--continue-left {
-  --hl-pad-left: -1px;
+  --hl-pad-left: 0;
   padding-left: 0;
 }
 
@@ -2723,7 +2731,7 @@
 }
 
 .inline-mark--continue-right {
-  --hl-pad-right: -1px;
+  --hl-pad-right: 0;
   padding-right: 0;
 }
 

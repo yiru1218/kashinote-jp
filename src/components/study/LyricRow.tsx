@@ -69,7 +69,12 @@ const LyricRow = memo(({
       </span>
       <span className="lyric-row__body">
         <span className="lyric-row__jp">
-          <RubyText text={line.originalText} segments={line.rubySegments} showRuby={showRuby} />
+          <RubyText
+            text={line.originalText}
+            segments={line.rubySegments}
+            tokens={line.tokens}
+            showRuby={showRuby}
+          />
         </span>
         {showTranslation && line.translationZh && (
           <span className="lyric-row__zh">{line.translationZh}</span>

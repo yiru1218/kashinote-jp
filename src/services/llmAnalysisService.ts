@@ -8,7 +8,7 @@ import type {
   SongMoodGuide,
   SongMotif,
 } from "../types/song";
-import { normalizeRubySegments } from "../utils/annotateSentence";
+import { enrichRubySegmentsWithTokens, normalizeRubySegments } from "../utils/annotateSentence";
 import { hashText } from "../utils/lrcParser";
 
 interface RawLineAnalysis {
@@ -240,12 +240,18 @@ function readLineCache(key: string, expectedText: string): CachedLineAnalysis | 
     if (parsed.sourceText !== undefined && parsed.sourceText !== expectedText) {
       return null;
     }
+    const tokens = sanitizeTokens(parsed.tokens);
+    const enrichedRuby = enrichRubySegmentsWithTokens(
+      expectedText,
+      sanitizeRubySegments(parsed.rubySegments),
+      tokens
+    );
     return {
       sourceText: expectedText,
       cachedAt: parsed.cachedAt,
       translationZh: parsed.translationZh,
-      rubySegments: sanitizeRubySegments(parsed.rubySegments),
-      tokens: sanitizeTokens(parsed.tokens),
+      rubySegments: enrichedRuby.length > 0 ? enrichedRuby : undefined,
+      tokens,
       grammarPoints: sanitizeGrammarPoints(parsed.grammarPoints),
     };
   } catch {
@@ -317,19 +323,22 @@ const LINE_ANALYSIS_SYSTEM_PROMPT = `你是一位精通日文與繁體中文（�
 
 規則：
 1. lines 陣列長度與 index（從 0 開始的整數）必須完整對應「待分析歌詞」中的每一句，不可遺漏、重複或合併句子；若提供「歌曲資訊」或「前文語境」，僅供人稱、語氣與讀音判斷參考，切勿將其輸出至 lines 中。
-2. translationZh：自然流暢的繁體中文（台灣）意譯（純英文或外語句亦提供自然中譯）。
+2. translationZh：自然流暢的繁體中文（台灣）意譯（純英文或外語句亦提供自然中譯；若原句為片假名音譯的英文短句，例如「アイムアルーザー」，請在中譯後以括號附註原文英文，如「我是個失敗者（I'm a loser）」）。
 3. rubySegments：依序將原句完整拆段，所有 text 依序拼接必須完全等於原句（含空白與標點）。
-   - 僅對漢字或熟字訓（如「今日」→「きょう」）填 { "text": "漢字", "reading": "平假名讀音" }。
-   - 送假名請拆分出來不要與漢字合併（例：「食べる」→ { "text": "食", "reading": "た" }、{ "text": "べる" }）。
-   - 詞彙中間夾雜平假名時（如「振り返る」、「引っ張って」），請依個別漢字拆段，勿將中間假名合併標音（例：「振り返る」→「振(ふ)」「り」「返(かえ)」「る」）。
+   - 句中「每一個」出現的漢字（包含簡單常見漢字如 君、人、生、私、夜、耐）都必須獨立拆出並填寫平假名 reading，絕不可遺漏任何一個漢字。
+   - 僅對漢字或熟字訓（如「今日」→「きょう」）填 { "text": "漢字", "reading": "平假名讀音" }；凡是有填 reading 的區段，text 開頭與結尾都不可夾帶平假名（不可輸出「き飽」「飽き」這類混雜區段），平假名一律獨立成段且不填 reading。
+   - 送假名請拆分出來不要與漢字合併（例：「食べる」→ { "text": "食", "reading": "た" }、{ "text": "べる" }；「耐えられる」→ { "text": "耐", "reading": "た" }、{ "text": "えられる" }）。
+   - 詞彙中間夾雜平假名或為疊詞時（如「振り返る」、「引っ張って」、「飽き飽き」），請依個別漢字拆段，勿將中間假名合併標音，也不可只寫一半讀音（例：「振り返る」→「振(ふ)」「り」「返(かえ)」「る」；「飽き飽き」→「飽(あ)」「き」「飽(あ)」「き」）。
+   - 空白與標點符號請獨立成段（不填 reading），切勿與漢字合併在同一段（例：「 摩天楼」須拆為「 」與「摩天楼(まてんろう)」）。
    - 純平假名、片假名、英文、數字與標點只填 { "text": "..." }，不要填 reading（或設為 null）。
-4. tokens：按原句出現順序抽取關鍵單字陣列（略過純標點；純外語或純擬聲詞句可回傳 []）。
-   - 收錄粒度：以實詞（名詞、動詞、い形容詞、な形容詞、副詞、代名詞、感動詞、慣用語）為主；單字助詞或接續詞僅在具特殊語氣或學習價值時收錄，避免重複拆解基礎助詞（如一般格助詞 の／に／を／が／は）。
+4. tokens：按原句出現順序抽取關鍵單字陣列（略過純標點；僅限純拉丁字母外語句或純無意義吟唱／擬聲詞句如「La la la」可回傳 []）。
+   - 片假名外來語與片假名音譯英文（如「アイムアルーザー」、「ルーザー」、「メロディー」）必須收錄為 token，不可略過；其 partOfSpeech 可填「外來語」，並在 meaningZh 附註對應的原文英文（例：「失敗者（loser）」、「我是個失敗者（I'm a loser）」）。
+   - 收錄粒度：以實詞（名詞、動詞、い形容詞、な形容詞、副詞、代名詞、感動詞、慣用語、外來語）為主；單字助詞或接續詞僅在具特殊語氣或學習價值時收錄，避免重複拆解基礎助詞（如一般格助詞 の／に／を／が／は）。
    - surface：原句中實際出現的逐字連續子字串（保留原本活用形，不可改寫或補字）。
    - reading：surface 的平假名讀音。
    - baseForm：辭書形（原形）；無活用詞與 surface 相同。
-   - partOfSpeech：簡短中文詞性（如名詞、動詞、い形容詞、な形容詞、副詞、助詞、助動詞、接續詞、代名詞、感動詞、慣用語）。
-   - meaningZh：依本句語境的簡明繁體中文（台灣）釋義。
+   - partOfSpeech：簡短中文詞性（名詞、い形容詞、な形容詞、副詞、助詞、助動詞、接續詞、代名詞、感動詞、慣用語、外來語）；**若為動詞，請標示動詞分類與自／他動詞**（如：五段自動詞、五段他動詞、一段自動詞、一段他動詞、サ變動詞、カ變動詞；若自他兩用則寫五段動詞／一段動詞）。
+   - meaningZh：依本句語境的簡明繁體中文（台灣）釋義；**若為動詞且在句中有活用變化（非辭書形），請於釋義後以括號附註本句活用形**（如：て形、た形、ない形、ます形、可能形、受身形、使役形、命令形、意志形、條件形、口語縮略；例：「忍受、承受（可能形）」、「回頭看、回顧（て形）」）。
    - jlptLevel：N5～N1，不確定請留空字串 ""。
 5. grammarPoints：每句擷取 0～3 個重點文法陣列（若無明顯文法重點或為純外語／極短嘆詞，請直接回傳 []，勿勉強湊數）。
    - pattern：僅寫簡短日文句型名稱，不要加括號中文註解。
@@ -355,8 +364,8 @@ const LINE_ANALYSIS_SYSTEM_PROMPT = `你是一位精通日文與繁體中文（�
           "surface": "振り返って",
           "reading": "ふりかえって",
           "baseForm": "振り返る",
-          "partOfSpeech": "動詞",
-          "meaningZh": "回頭看、回顧",
+          "partOfSpeech": "五段他動詞",
+          "meaningZh": "回頭看、回顧（て形）",
           "jlptLevel": "N3"
         },
         {
@@ -393,12 +402,16 @@ const LINE_ANALYSIS_GEMINI_SCHEMA: Record<string, unknown> = {
           translationZh: { type: "STRING" },
           rubySegments: {
             type: "ARRAY",
+            description: "依序完整拆分原句；句中每一個漢字都必須拆出並附上平假名 reading，不可遺漏",
             items: {
               type: "OBJECT",
               required: ["text"],
               properties: {
                 text: { type: "STRING" },
-                reading: { type: "STRING" },
+                reading: {
+                  type: "STRING",
+                  description: "當 text 包含漢字時必填平假名讀音；純假名或標點省略",
+                },
               },
             },
           },
@@ -971,11 +984,17 @@ export async function analyzeLyricLines(
       const targetText = chunk[resolvedIndex];
       if (!targetText) continue;
 
+      const tokens = sanitizeTokens(item.tokens);
+      const enrichedRuby = enrichRubySegmentsWithTokens(
+        targetText,
+        sanitizeRubySegments(item.rubySegments),
+        tokens
+      );
       const entry: CachedLineAnalysis = {
         sourceText: targetText,
         translationZh: typeof item.translationZh === "string" ? item.translationZh.trim() : "",
-        rubySegments: sanitizeRubySegments(item.rubySegments),
-        tokens: sanitizeTokens(item.tokens),
+        rubySegments: enrichedRuby.length > 0 ? enrichedRuby : undefined,
+        tokens,
         grammarPoints: sanitizeGrammarPoints(item.grammarPoints),
       };
       analysisByText.set(targetText, entry);

@@ -11,17 +11,18 @@ import { memo } from "react";
 // #endregion
 
 // #region 🏠 Local Assets & Components
-import type { RubySegment } from "../../types/song";
-import { normalizeRubySegments } from "../../utils/annotateSentence";
+import type { LyricToken, RubySegment } from "../../types/song";
+import { enrichRubySegmentsWithTokens, normalizeRubySegments } from "../../utils/annotateSentence";
 // #endregion
 
 interface RubyTextProps {
   text: string;
   segments?: RubySegment[];
+  tokens?: LyricToken[];
   showRuby: boolean;
 }
 
-const RubyText = memo(({ text, segments, showRuby }: RubyTextProps) => {
+const RubyText = memo(({ text, segments, tokens, showRuby }: RubyTextProps) => {
   // #region 💾 Local State
   // #endregion
 
@@ -32,12 +33,20 @@ const RubyText = memo(({ text, segments, showRuby }: RubyTextProps) => {
   // #endregion
 
   // #region ⚙️ Logic / Handlers
-  const normalizedSegments = normalizeRubySegments(segments);
+  // 關閉振假名時提前略過計算，避免清單大量列數做無謂的 token 補位
+  if (!showRuby) {
+    return <span>{text}</span>;
+  }
+
+  const normalizedSegments =
+    tokens && tokens.length > 0
+      ? enrichRubySegmentsWithTokens(text, segments, tokens)
+      : normalizeRubySegments(segments);
   const hasSegments = normalizedSegments.length > 0;
   // #endregion
 
   // #region 🎨 Render UI
-  if (!showRuby || !hasSegments) {
+  if (!hasSegments) {
     return <span>{text}</span>;
   }
 

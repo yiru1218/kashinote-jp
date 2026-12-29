@@ -568,7 +568,7 @@ const AnnotatedSentence = memo(({
           }}
           aria-pressed={isSaved}
         >
-          {renderPieces(span.rubyPieces)}
+          <span className="inline-mark__content">{renderPieces(span.rubyPieces)}</span>
         </button>
 
         {hoveredToken && (
